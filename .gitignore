@@ -1,0 +1,13 @@
+# Ignore VS Code workspace settings
+*.code-workspace
+
+# Ignore common data/output formats (adjust as needed)
+*.h5
+*.csv
+*.log
+*.png
+*.pdf
+
+# Ignore OS-generated files
+.DS_Store
+Thumbs.db
