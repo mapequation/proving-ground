@@ -8,6 +8,25 @@
 *.png
 *.pdf
 
+# Python cache / compiled files
+__pycache__/
+*.pyc
+
+# VS Code settings
+.vscode/
+
+# Virtual environment folder
+.networkscience/
+
+# Ignore latex build artifacts
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out
+*.synctex.gz
+*.toc
+
 # Ignore OS-generated files
 .DS_Store
 Thumbs.db
