@@ -15,6 +15,8 @@ __pycache__/
 # VS Code settings
 .vscode/
 
+bin/
+
 # Virtual environment folder
 .networkscience/
 

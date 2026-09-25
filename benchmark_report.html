@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Infomap Benchmark Report</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-1: #fcfcfb;
+    --surface-2: #f0efec;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --border: #dedcd6;
+    --slot-1: #2a78d6;
+    --slot-2: #eb6834;
+    --slot-3: #1baf7a;
+    --slot-4: #eda100;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) .viz-root {
+      color-scheme: dark;
+      --surface-1: #1a1a19;
+      --surface-2: #232320;
+      --text-primary: #ffffff;
+      --text-secondary: #c3c2b7;
+      --border: #3a3a36;
+      --slot-1: #3987e5;
+      --slot-2: #d95926;
+      --slot-3: #199e70;
+      --slot-4: #c98500;
+    }
+  }
+  :root[data-theme="dark"] .viz-root {
+    color-scheme: dark;
+    --surface-1: #1a1a19;
+    --surface-2: #232320;
+    --text-primary: #ffffff;
+    --text-secondary: #c3c2b7;
+    --border: #3a3a36;
+    --slot-1: #3987e5;
+    --slot-2: #d95926;
+    --slot-3: #199e70;
+    --slot-4: #c98500;
+  }
+
+  body { margin: 0; background: var(--surface-1); }
+  .viz-root {
+    font-family: system-ui, sans-serif;
+    color: var(--text-primary);
+    background: var(--surface-1);
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 1.5rem 1rem 3rem;
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
+  .subtitle { color: var(--text-secondary); margin-top: 0; }
+  #theme-toggle {
+    float: right;
+    background: var(--surface-2);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.4rem 0.8rem;
+    cursor: pointer;
+  }
+  .chart-box {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 1.5rem;
+    background: var(--surface-2);
+  }
+  .chart-box h2 { font-size: 1rem; margin: 0 0 0.75rem; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
+  th, td { border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; }
+  th { background: var(--surface-2); color: var(--text-secondary); }
+  .empty { color: var(--text-secondary); font-style: italic; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <button id="theme-toggle">Toggle theme</button>
+  <h1>Infomap Benchmark Report</h1>
+  <p class="subtitle">6 (dataset, version) rows &middot; generated from benchmark_results.csv</p>
+
+  <div id="charts"></div>
+
+  <h2>Full results table</h2>
+  <table>
+    <thead><tr><th>source</th><th>dataset</th><th>nodes</th><th>edges</th><th>density</th><th>directed</th><th>infomap_version</th><th>trials_requested</th><th>trials_succeeded</th><th>min_codelength</th><th>avg_codelength</th><th>std_codelength</th><th>avg_runtime_s</th><th>avg_peak_ram_mb</th><th>errors</th></tr></thead>
+    <tbody>
+<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>1.7.1</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.21075396000233013</td><td>3.625</td><td></td></tr>
+<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>2.0.0</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.08131622000364587</td><td>2.33046875</td><td></td></tr>
+<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>2.15.1</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.7450133000005735</td><td>4.44921875</td><td></td></tr>
+<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>1.7.1</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.06749614000145812</td><td>3.20859375</td><td></td></tr>
+<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>2.0.0</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.059961839998140934</td><td>3.2125</td><td></td></tr>
+<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>2.15.1</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.9005009200016503</td><td>3.37890625</td><td></td></tr>
+    </tbody>
+  </table>
+</div>
+
+<script>
+const CHART_DATA = {"datasets": ["netzschleuder/dom", "ahorn/music-blues-reviews-detroit-blues"], "versions": ["1.7.1", "2.0.0", "2.15.1"], "metrics": {"avg_codelength": {"1.7.1": [2.56038, 1.73152], "2.0.0": [2.56038, 1.73152], "2.15.1": [2.56038, 1.73152]}, "avg_runtime_s": {"1.7.1": [0.21075396000233013, 0.06749614000145812], "2.0.0": [0.08131622000364587, 0.059961839998140934], "2.15.1": [0.7450133000005735, 0.9005009200016503]}, "avg_peak_ram_mb": {"1.7.1": [3.625, 3.20859375], "2.0.0": [2.33046875, 3.2125], "2.15.1": [4.44921875, 3.37890625]}}};
+const METRICS = [{"key": "avg_codelength", "title": "Average codelength (bits, lower is better)"}, {"key": "avg_runtime_s", "title": "Average runtime (s, lower is better)"}, {"key": "avg_peak_ram_mb", "title": "Average peak RAM (MB, lower is better)"}];
+const SLOT_VARS = ["--slot-1", "--slot-2", "--slot-3", "--slot-4"];
+
+function slotColor(index) {
+  return getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(
+    SLOT_VARS[index % SLOT_VARS.length]
+  ).trim();
+}
+
+const charts = [];
+
+function renderCharts() {
+  const container = document.getElementById("charts");
+  if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
+
+  charts.forEach((c) => c.destroy());
+  charts.length = 0;
+  container.innerHTML = "";
+
+  for (const { key, title } of METRICS) {
+    const box = document.createElement("div");
+    box.className = "chart-box";
+    box.innerHTML = `<h2>${title}</h2><canvas></canvas>`;
+    container.appendChild(box);
+
+    const series = CHART_DATA.metrics[key];
+    const datasets = CHART_DATA.versions.map((version, i) => ({
+      label: version,
+      data: series[version],
+      backgroundColor: slotColor(i),
+    }));
+
+    const chart = new Chart(box.querySelector("canvas"), {
+      type: "bar",
+      data: { labels: CHART_DATA.datasets, datasets },
+      options: {
+        plugins: { legend: { display: true, position: "top" } },
+        scales: {
+          x: { ticks: { autoSkip: false, maxRotation: 30, minRotation: 0 } },
+          y: { beginAtZero: true },
+        },
+      },
+    });
+    charts.push(chart);
+  }
+}
+
+document.getElementById("theme-toggle").addEventListener("click", () => {
+  const root = document.documentElement;
+  const current = root.getAttribute("data-theme");
+  root.setAttribute("data-theme", current === "dark" ? "light" : "dark");
+  renderCharts();
+});
+
+renderCharts();
+</script>
+</body>
+</html>
