@@ -49,59 +49,246 @@
     font-family: system-ui, sans-serif;
     color: var(--text-primary);
     background: var(--surface-1);
-    max-width: 1100px;
+    max-width: 1440px;
     margin: 0 auto;
     padding: 1.5rem 1rem 3rem;
   }
   h1 { font-size: 1.4rem; margin-bottom: 0.25rem; }
   .subtitle { color: var(--text-secondary); margin-top: 0; }
-  #theme-toggle {
-    float: right;
-    background: var(--surface-2);
+  .intro {
+    max-width: 75ch;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    margin-bottom: 1.5rem;
+  }
+  .intro p { margin: 0 0 0.6rem; }
+  .intro ul { margin: 0 0 0.6rem; padding-left: 1.25rem; }
+  .intro strong { color: var(--text-primary); }
+  .intro a { color: var(--slot-1); }
+  button, select {
+    font: inherit;
+    font-size: 0.9rem;
+    background: var(--surface-1);
     color: var(--text-primary);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 0.4rem 0.8rem;
+    padding: 0.3rem 0.7rem;
     cursor: pointer;
+  }
+  #theme-toggle { float: right; background: var(--surface-2); }
+
+  .layout {
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }
+  .sidebar {
+    position: sticky;
+    top: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    background: var(--surface-2);
+  }
+  .panel-section + .panel-section {
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+  }
+  .panel-section h3 {
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin: 0 0 0.6rem;
+  }
+  #source-filter { display: flex; flex-direction: column; gap: 0.4rem; }
+  #source-filter label { cursor: pointer; }
+  .btn-row { display: flex; gap: 0.5rem; margin-top: 0.4rem; }
+  #sort-controls { display: flex; flex-direction: column; gap: 0.5rem; }
+  #sort-key { width: 100%; }
+
+  #charts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
   }
   .chart-box {
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 1rem;
-    margin-bottom: 1.5rem;
     background: var(--surface-2);
+    min-width: 0;
   }
+  .chart-box.wide { grid-column: 1 / -1; }
   .chart-box h2 { font-size: 1rem; margin: 0 0 0.75rem; }
+  .chart-box .canvas-wrap { position: relative; height: 320px; }
+  .chart-box.wide .canvas-wrap { height: 360px; }
+
+  .results {
+    margin-top: 2.5rem;
+    padding-top: 1.5rem;
+    border-top: 2px solid var(--border);
+  }
+  .results h2 { font-size: 1.1rem; margin: 0 0 0.75rem; }
+  .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
   table { border-collapse: collapse; width: 100%; font-size: 0.85rem; }
-  th, td { border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; }
-  th { background: var(--surface-2); color: var(--text-secondary); }
+  th, td { border-bottom: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; white-space: nowrap; }
+  th { background: var(--surface-2); color: var(--text-secondary); position: sticky; top: 0; }
   .empty { color: var(--text-secondary); font-style: italic; }
+
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .sidebar { position: static; }
+    #charts { grid-template-columns: minmax(0, 1fr); }
+  }
 </style>
 </head>
 <body>
 <div class="viz-root">
   <button id="theme-toggle">Toggle theme</button>
   <h1>Infomap Benchmark Report</h1>
-  <p class="subtitle">6 (dataset, version) rows &middot; generated from benchmark_results.csv</p>
+  <p class="subtitle">90 (dataset, version) rows &middot; generated from benchmark_results.csv</p>
 
-  <div id="charts"></div>
+  <div class="intro">
+    <p>Welcome! This report compares how different releases of
+    <a href="https://www.mapequation.org/infomap/" target="_blank" rel="noopener">Infomap</a>
+    perform on the same set of real-world networks. Each network was clustered several times with
+    every version, and the results were averaged.</p>
+    <ul>
+      <li><strong>Average codelength</strong> (bits): the quality of the community partition found.
+      Lower means a better compression of random-walk flow, so a better partition.</li>
+      <li><strong>Average runtime</strong> (s): wall-clock time per run.</li>
+      <li><strong>Average peak RAM</strong> (MB): highest memory use during a run.</li>
+    </ul>
+    <p>Networks are on the horizontal axis and each colour is one Infomap version. Use the panel
+    on the left to show only some network sources or to re-order the networks, for example by
+    size or by how one version performed. The full numbers are in the table at the bottom.</p>
+  </div>
 
-  <h2>Full results table</h2>
-  <table>
-    <thead><tr><th>source</th><th>dataset</th><th>nodes</th><th>edges</th><th>density</th><th>directed</th><th>infomap_version</th><th>trials_requested</th><th>trials_succeeded</th><th>min_codelength</th><th>avg_codelength</th><th>std_codelength</th><th>avg_runtime_s</th><th>avg_peak_ram_mb</th><th>errors</th></tr></thead>
-    <tbody>
-<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>1.7.1</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.21075396000233013</td><td>3.625</td><td></td></tr>
-<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>2.0.0</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.08131622000364587</td><td>2.33046875</td><td></td></tr>
-<tr><td>netzschleuder</td><td>dom</td><td>10</td><td>42</td><td>0.4666666666666667</td><td>True</td><td>2.15.1</td><td>5</td><td>5</td><td>2.56038</td><td>2.56038</td><td>0.0</td><td>0.7450133000005735</td><td>4.44921875</td><td></td></tr>
-<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>1.7.1</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.06749614000145812</td><td>3.20859375</td><td></td></tr>
-<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>2.0.0</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.059961839998140934</td><td>3.2125</td><td></td></tr>
-<tr><td>ahorn</td><td>music-blues-reviews-detroit-blues</td><td>12</td><td>13</td><td>0.19696969696969696</td><td>False</td><td>2.15.1</td><td>5</td><td>5</td><td>1.73152</td><td>1.73152</td><td>0.0</td><td>0.9005009200016503</td><td>3.37890625</td><td></td></tr>
-    </tbody>
-  </table>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="panel-section">
+        <h3>Source</h3>
+        <div id="source-filter"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Order by</h3>
+        <div id="sort-controls">
+          <select id="sort-key"></select>
+          <button id="sort-dir" data-dir="asc">Ascending &uarr;</button>
+        </div>
+      </div>
+    </aside>
+
+    <main id="charts"></main>
+  </div>
+
+  <section class="results">
+    <h2>Full results table</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>source</th><th>dataset</th><th>nodes</th><th>edges</th><th>density</th><th>directed</th><th>infomap_version</th><th>trials_requested</th><th>trials_succeeded</th><th>min_codelength</th><th>avg_codelength</th><th>std_codelength</th><th>avg_runtime_s</th><th>avg_peak_ram_mb</th><th>errors</th></tr></thead>
+        <tbody>
+<tr data-source="snap" data-label="snap/p2p-Gnutella31"><td>snap</td><td>p2p-Gnutella31</td><td>62586</td><td>147892</td><td>3.7756978250607516e-05</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>10.9728</td><td>10.974333333333332</td><td>0.0015755069730796914</td><td>7.760393277666783</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella31"><td>snap</td><td>p2p-Gnutella31</td><td>62586</td><td>147892</td><td>3.7756978250607516e-05</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>10.9719</td><td>10.972733333333332</td><td>0.0010402991022885621</td><td>7.455379620669798</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella31"><td>snap</td><td>p2p-Gnutella31</td><td>62586</td><td>147892</td><td>3.7756978250607516e-05</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>10.9695</td><td>10.972233333333334</td><td>0.0019482185594937808</td><td>6.630702145669299</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-RfA"><td>snap</td><td>wiki-RfA</td><td>26354</td><td>81766</td><td>0.00011773244110402453</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>6.12917</td><td>6.136006666666667</td><td>0.004834751516078126</td><td>2.5462447623334206</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-RfA"><td>snap</td><td>wiki-RfA</td><td>26354</td><td>81766</td><td>0.00011773244110402453</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>6.12842</td><td>6.135833333333333</td><td>0.005252696661927103</td><td>2.6163830826675016</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-RfA"><td>snap</td><td>wiki-RfA</td><td>26354</td><td>81766</td><td>0.00011773244110402453</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>6.12676</td><td>6.131936666666666</td><td>0.007144864511583556</td><td>2.5670347980000465</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella08"><td>snap</td><td>p2p-Gnutella08</td><td>6301</td><td>20777</td><td>0.0005233989061952878</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>9.30919</td><td>9.32617</td><td>0.015277547796249182</td><td>0.4026713119989533</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella08"><td>snap</td><td>p2p-Gnutella08</td><td>6301</td><td>20777</td><td>0.0005233989061952878</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>9.31533</td><td>9.320576666666666</td><td>0.006138715030218358</td><td>0.4288522716694085</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella08"><td>snap</td><td>p2p-Gnutella08</td><td>6301</td><td>20777</td><td>0.0005233989061952878</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>9.31182</td><td>9.315100000000001</td><td>0.003025800169651663</td><td>0.37132082700069685</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/Oregon-1"><td>snap</td><td>Oregon-1</td><td>10670</td><td>22002</td><td>0.00038654852592138865</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>7.98196</td><td>7.98693</td><td>0.0037338719849508723</td><td>0.3135334263351979</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/Oregon-1"><td>snap</td><td>Oregon-1</td><td>10670</td><td>22002</td><td>0.00038654852592138865</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>7.98063</td><td>7.98856</td><td>0.005821277064929024</td><td>0.2880629100012205</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/Oregon-1"><td>snap</td><td>Oregon-1</td><td>10670</td><td>22002</td><td>0.00038654852592138865</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>7.98105</td><td>7.99495</td><td>0.010581351520481903</td><td>0.21302215833566152</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/loc-Brightkite"><td>snap</td><td>loc-Brightkite</td><td>58228</td><td>214078</td><td>0.00012628324885460737</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>10.0834</td><td>10.0917</td><td>0.006103004724450685</td><td>5.188733233000676</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/loc-Brightkite"><td>snap</td><td>loc-Brightkite</td><td>58228</td><td>214078</td><td>0.00012628324885460737</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>10.0768</td><td>10.079266666666667</td><td>0.003488393453853041</td><td>5.433875047667243</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/loc-Brightkite"><td>snap</td><td>loc-Brightkite</td><td>58228</td><td>214078</td><td>0.00012628324885460737</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>10.0747</td><td>10.0868</td><td>0.008577878525603095</td><td>3.8782796323309108</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/email-Eu-core"><td>snap</td><td>email-Eu-core</td><td>1005</td><td>25571</td><td>0.025342411448732432</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>8.54453</td><td>8.567446666666667</td><td>0.029060709251878352</td><td>0.06737293799960753</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/email-Eu-core"><td>snap</td><td>email-Eu-core</td><td>1005</td><td>25571</td><td>0.025342411448732432</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>8.17062</td><td>8.17519</td><td>0.004685274805174366</td><td>0.07122633733282176</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/email-Eu-core"><td>snap</td><td>email-Eu-core</td><td>1005</td><td>25571</td><td>0.025342411448732432</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>8.17448</td><td>8.177803333333333</td><td>0.002714852154762644</td><td>0.04633116033316279</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella24"><td>snap</td><td>p2p-Gnutella24</td><td>26518</td><td>65369</td><td>9.296226280497823e-05</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>10.5076</td><td>10.511966666666666</td><td>0.003252007926736135</td><td>1.853214578666666</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella24"><td>snap</td><td>p2p-Gnutella24</td><td>26518</td><td>65369</td><td>9.296226280497823e-05</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>10.5063</td><td>10.509766666666666</td><td>0.002704728370013674</td><td>3.1526221866661217</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella24"><td>snap</td><td>p2p-Gnutella24</td><td>26518</td><td>65369</td><td>9.296226280497823e-05</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>10.5127</td><td>10.514266666666668</td><td>0.001562761089297657</td><td>1.995713213334966</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella06"><td>snap</td><td>p2p-Gnutella06</td><td>8717</td><td>31525</td><td>0.0004149261703866251</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>10.378</td><td>10.382733333333332</td><td>0.0033826353959924144</td><td>0.3536791756656991</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella06"><td>snap</td><td>p2p-Gnutella06</td><td>8717</td><td>31525</td><td>0.0004149261703866251</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>10.381</td><td>10.388133333333334</td><td>0.007933613440433352</td><td>0.43162586933127994</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/p2p-Gnutella06"><td>snap</td><td>p2p-Gnutella06</td><td>8717</td><td>31525</td><td>0.0004149261703866251</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>10.3809</td><td>10.395333333333333</td><td>0.010416119985654282</td><td>0.2704689373349538</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/sx-mathoverflow"><td>snap</td><td>sx-mathoverflow</td><td>24818</td><td>239978</td><td>0.0003896326736661999</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>11.5579</td><td>11.5738</td><td>0.011269723451206385</td><td>2.27236224366546</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/sx-mathoverflow"><td>snap</td><td>sx-mathoverflow</td><td>24818</td><td>239978</td><td>0.0003896326736661999</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>9.19305</td><td>9.193596666666666</td><td>0.0006369371153331503</td><td>4.96143252599965</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/sx-mathoverflow"><td>snap</td><td>sx-mathoverflow</td><td>24818</td><td>239978</td><td>0.0003896326736661999</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>9.12531</td><td>9.163156666666668</td><td>0.02713175916809556</td><td>2.913619261669131</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-Vote"><td>snap</td><td>wiki-Vote</td><td>7115</td><td>103689</td><td>0.0020485375110809584</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>9.93975</td><td>9.941396666666668</td><td>0.0013155818315696993</td><td>0.6050959433341632</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-Vote"><td>snap</td><td>wiki-Vote</td><td>7115</td><td>103689</td><td>0.0020485375110809584</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>9.93811</td><td>9.941313333333333</td><td>0.004147371322764265</td><td>0.6146661906677764</td><td></td><td></td></tr>
+<tr data-source="snap" data-label="snap/wiki-Vote"><td>snap</td><td>wiki-Vote</td><td>7115</td><td>103689</td><td>0.0020485375110809584</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>9.93812</td><td>9.947556666666667</td><td>0.008589863535327917</td><td>0.5956114873333718</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/plant_pol_kato"><td>netzschleuder</td><td>plant_pol_kato</td><td>770</td><td>1206</td><td>0.0040734298211541385</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>6.08891</td><td>6.091763333333334</td><td>0.0020344587049683834</td><td>0.014722923333465587</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/plant_pol_kato"><td>netzschleuder</td><td>plant_pol_kato</td><td>770</td><td>1206</td><td>0.0040734298211541385</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>6.0883</td><td>6.090143333333334</td><td>0.0018951927489188338</td><td>0.014051054335141089</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/plant_pol_kato"><td>netzschleuder</td><td>plant_pol_kato</td><td>770</td><td>1206</td><td>0.0040734298211541385</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>6.08867</td><td>6.102153333333333</td><td>0.009551029031238409</td><td>0.013984553998549623</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/email_enron"><td>netzschleuder</td><td>email_enron</td><td>36692</td><td>367662</td><td>0.00027309755503535</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>10.1626</td><td>10.206033333333332</td><td>0.05613580754642165</td><td>4.104396274667427</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/email_enron"><td>netzschleuder</td><td>email_enron</td><td>36692</td><td>367662</td><td>0.00027309755503535</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>10.1584</td><td>10.179400000000001</td><td>0.01801850900231964</td><td>4.234698869668743</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/email_enron"><td>netzschleuder</td><td>email_enron</td><td>36692</td><td>367662</td><td>0.00027309755503535</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>10.1598</td><td>10.168266666666668</td><td>0.006000740695021497</td><td>2.8693580363372653</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/macaques"><td>netzschleuder</td><td>macaques</td><td>62</td><td>1187</td><td>0.3138551031200423</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>4.68597</td><td>4.686876666666667</td><td>0.0012822202965516324</td><td>0.007491852333866215</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/macaques"><td>netzschleuder</td><td>macaques</td><td>62</td><td>1187</td><td>0.3138551031200423</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>4.68575</td><td>4.6858233333333335</td><td>0.0001037089945742877</td><td>0.010642430332760947</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/macaques"><td>netzschleuder</td><td>macaques</td><td>62</td><td>1187</td><td>0.3138551031200423</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>4.68575</td><td>4.716716666666667</td><td>0.04379347998148694</td><td>0.0067591270005020005</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/crime"><td>netzschleuder</td><td>crime</td><td>1380</td><td>1476</td><td>0.0015512185894000063</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>3.75043</td><td>3.7524966666666666</td><td>0.00163206072871757</td><td>0.03675078966625733</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/crime"><td>netzschleuder</td><td>crime</td><td>1380</td><td>1476</td><td>0.0015512185894000063</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>3.74717</td><td>3.7508600000000003</td><td>0.003587227341555052</td><td>0.04341594732977683</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/crime"><td>netzschleuder</td><td>crime</td><td>1380</td><td>1476</td><td>0.0015512185894000063</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>3.75639</td><td>3.75895</td><td>0.001893427227718671</td><td>0.03673357433096195</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/dutch_criticism"><td>netzschleuder</td><td>dutch_criticism</td><td>35</td><td>80</td><td>0.13445378151260504</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>4.63982</td><td>4.643056666666667</td><td>0.004577337896880969</td><td>0.005234411335550249</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/dutch_criticism"><td>netzschleuder</td><td>dutch_criticism</td><td>35</td><td>80</td><td>0.13445378151260504</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>4.64953</td><td>4.673653333333333</td><td>0.029113255094925922</td><td>0.005144404334714636</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/dutch_criticism"><td>netzschleuder</td><td>dutch_criticism</td><td>35</td><td>80</td><td>0.13445378151260504</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>4.64646</td><td>4.650673333333334</td><td>0.003989706199152481</td><td>0.006216306998491443</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/foodweb_little_rock"><td>netzschleuder</td><td>foodweb_little_rock</td><td>183</td><td>2494</td><td>0.0748814027502552</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>3.83441</td><td>3.836876666666667</td><td>0.0031618805937114755</td><td>0.010580474998278078</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/foodweb_little_rock"><td>netzschleuder</td><td>foodweb_little_rock</td><td>183</td><td>2494</td><td>0.0748814027502552</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>3.7623</td><td>3.76262</td><td>0.0002262741699795028</td><td>0.010819895998186743</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/foodweb_little_rock"><td>netzschleuder</td><td>foodweb_little_rock</td><td>183</td><td>2494</td><td>0.0748814027502552</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>3.7623</td><td>3.7650566666666667</td><td>0.003898515386941832</td><td>0.0118476793334897</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/python_dependency"><td>netzschleuder</td><td>python_dependency</td><td>58743</td><td>108399</td><td>3.141379640348624e-05</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>5.92618</td><td>5.92803</td><td>0.0021925479850319865</td><td>2.646478381999865</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/python_dependency"><td>netzschleuder</td><td>python_dependency</td><td>58743</td><td>108399</td><td>3.141379640348624e-05</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>5.92003</td><td>5.92125</td><td>0.0012104819976634254</td><td>3.128201146333595</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/python_dependency"><td>netzschleuder</td><td>python_dependency</td><td>58743</td><td>108399</td><td>3.141379640348624e-05</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>5.91614</td><td>5.916806666666667</td><td>0.0008868420879099105</td><td>2.4089366756670643</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/nematode_mammal"><td>netzschleuder</td><td>nematode_mammal</td><td>30516</td><td>61597</td><td>0.00013229656742201162</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>7.63542</td><td>7.646916666666667</td><td>0.008654217982515162</td><td>1.2534232010002597</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/nematode_mammal"><td>netzschleuder</td><td>nematode_mammal</td><td>30516</td><td>61597</td><td>0.00013229656742201162</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>7.63536</td><td>7.649013333333333</td><td>0.009809758180279026</td><td>1.2555207559974708</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/nematode_mammal"><td>netzschleuder</td><td>nematode_mammal</td><td>30516</td><td>61597</td><td>0.00013229656742201162</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>7.64567</td><td>7.66231</td><td>0.012773809142147227</td><td>0.9851514636660189</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/polblogs"><td>netzschleuder</td><td>polblogs</td><td>1224</td><td>19025</td><td>0.012709158343086484</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>7.59522</td><td>7.59659</td><td>0.0018532673849177774</td><td>0.07718654366423532</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/polblogs"><td>netzschleuder</td><td>polblogs</td><td>1224</td><td>19025</td><td>0.012709158343086484</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>7.59319</td><td>7.5949333333333335</td><td>0.0018778770519453278</td><td>0.08112884200090775</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/polblogs"><td>netzschleuder</td><td>polblogs</td><td>1224</td><td>19025</td><td>0.012709158343086484</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>7.59361</td><td>7.595073333333334</td><td>0.0020342129245047953</td><td>0.05305823600065196</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/fresh_webs"><td>netzschleuder</td><td>fresh_webs</td><td>84</td><td>227</td><td>0.032558806655192195</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>3.99028</td><td>3.9982066666666665</td><td>0.005726990677679105</td><td>0.007897150668820055</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/fresh_webs"><td>netzschleuder</td><td>fresh_webs</td><td>84</td><td>227</td><td>0.032558806655192195</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>3.97644</td><td>4.001746666666667</td><td>0.018704891220093996</td><td>0.007889492665223466</td><td></td><td></td></tr>
+<tr data-source="netzschleuder" data-label="netzschleuder/fresh_webs"><td>netzschleuder</td><td>fresh_webs</td><td>84</td><td>227</td><td>0.032558806655192195</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>4.00786</td><td>4.019503333333334</td><td>0.008266173372378699</td><td>0.008344558998942375</td><td></td><td></td></tr>
+<tr data-source="ogb" data-label="ogb/ogbl-ddi"><td>ogb</td><td>ogbl-ddi</td><td>4267</td><td>1067911</td><td>0.11733337464515507</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>11.3487</td><td>11.3487</td><td>0.0</td><td>3.936716168333078</td><td></td><td></td></tr>
+<tr data-source="ogb" data-label="ogb/ogbl-ddi"><td>ogb</td><td>ogbl-ddi</td><td>4267</td><td>1067911</td><td>0.11733337464515507</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>11.3487</td><td>11.348766666666666</td><td>9.4280904158824e-05</td><td>4.646463354001753</td><td></td><td></td></tr>
+<tr data-source="ogb" data-label="ogb/ogbl-ddi"><td>ogb</td><td>ogbl-ddi</td><td>4267</td><td>1067911</td><td>0.11733337464515507</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>11.3487</td><td>11.3487</td><td>0.0</td><td>2.8973299689993532</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-coupon"><td>paths</td><td>db1b-coupon</td><td>424</td><td>11251</td><td>0.06273138855435122</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>7.62564</td><td>7.62699</td><td>0.0014305942821079486</td><td>0.03147983399928004</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-coupon"><td>paths</td><td>db1b-coupon</td><td>424</td><td>11251</td><td>0.06273138855435122</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>7.62677</td><td>7.628106666666667</td><td>0.0009733904092856399</td><td>0.03201196533094238</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-coupon"><td>paths</td><td>db1b-coupon</td><td>424</td><td>11251</td><td>0.06273138855435122</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>7.62501</td><td>7.626873333333333</td><td>0.0013177337448144215</td><td>0.023422253667376935</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-city"><td>paths</td><td>db1b-city</td><td>398</td><td>8853</td><td>0.05602951786641014</td><td>True</td><td>1.7.1</td><td>3</td><td>3</td><td>7.4965</td><td>7.498266666666667</td><td>0.0012492219800962533</td><td>0.02615351800098627</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-city"><td>paths</td><td>db1b-city</td><td>398</td><td>8853</td><td>0.05602951786641014</td><td>True</td><td>2.0.0</td><td>3</td><td>3</td><td>7.4965</td><td>7.496866666666667</td><td>0.0005185449728701824</td><td>0.02714203466894105</td><td></td><td></td></tr>
+<tr data-source="paths" data-label="paths/db1b-city"><td>paths</td><td>db1b-city</td><td>398</td><td>8853</td><td>0.05602951786641014</td><td>True</td><td>2.15.1</td><td>3</td><td>3</td><td>7.4976</td><td>7.49831</td><td>0.0006394268266711124</td><td>0.020357892331958283</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-chicago-blues"><td>ahorn</td><td>music-blues-reviews-chicago-blues</td><td>404</td><td>44486</td><td>0.546470776109869</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>8.39197</td><td>8.39197</td><td>0.0</td><td>0.0556797793348475</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-chicago-blues"><td>ahorn</td><td>music-blues-reviews-chicago-blues</td><td>404</td><td>44486</td><td>0.546470776109869</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>8.39197</td><td>8.39197</td><td>0.0</td><td>0.05620410832974206</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-chicago-blues"><td>ahorn</td><td>music-blues-reviews-chicago-blues</td><td>404</td><td>44486</td><td>0.546470776109869</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>8.39197</td><td>8.39197</td><td>0.0</td><td>0.02845368333267591</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/email-enron"><td>ahorn</td><td>email-enron</td><td>143</td><td>2583</td><td>0.2544075642667192</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>4.94145</td><td>4.952593333333333</td><td>0.009907116409710539</td><td>0.01050822466640966</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/email-enron"><td>ahorn</td><td>email-enron</td><td>143</td><td>2583</td><td>0.2544075642667192</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>4.94145</td><td>4.94145</td><td>0.0</td><td>0.010385846665788753</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/email-enron"><td>ahorn</td><td>email-enron</td><td>143</td><td>2583</td><td>0.2544075642667192</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>4.94145</td><td>4.94145</td><td>0.0</td><td>0.008649803334265016</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-cajun-zydeco"><td>ahorn</td><td>music-blues-reviews-cajun-zydeco</td><td>18</td><td>70</td><td>0.45751633986928103</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>4.08804</td><td>4.08804</td><td>0.0</td><td>0.004558665333509755</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-cajun-zydeco"><td>ahorn</td><td>music-blues-reviews-cajun-zydeco</td><td>18</td><td>70</td><td>0.45751633986928103</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>4.08804</td><td>4.08804</td><td>0.0</td><td>0.0044218513333665515</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/music-blues-reviews-cajun-zydeco"><td>ahorn</td><td>music-blues-reviews-cajun-zydeco</td><td>18</td><td>70</td><td>0.45751633986928103</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>4.08804</td><td>4.08804</td><td>0.0</td><td>0.005062752999947406</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/semantic-scholar-coauth-sample"><td>ahorn</td><td>semantic-scholar-coauth-sample</td><td>352</td><td>1474</td><td>0.02386039886039886</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>3.8449</td><td>3.8449</td><td>0.0</td><td>0.013687064999733897</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/semantic-scholar-coauth-sample"><td>ahorn</td><td>semantic-scholar-coauth-sample</td><td>352</td><td>1474</td><td>0.02386039886039886</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>3.8449</td><td>3.8449</td><td>0.0</td><td>0.013698832000955008</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/semantic-scholar-coauth-sample"><td>ahorn</td><td>semantic-scholar-coauth-sample</td><td>352</td><td>1474</td><td>0.02386039886039886</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>3.83871</td><td>3.8407733333333334</td><td>0.002917993983696552</td><td>0.012892423335870262</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking-greek"><td>ahorn</td><td>cooking-greek</td><td>1198</td><td>26897</td><td>0.03751309269277813</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>8.01198</td><td>8.012106666666666</td><td>0.00017211107524545455</td><td>0.0715415946712407</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking-greek"><td>ahorn</td><td>cooking-greek</td><td>1198</td><td>26897</td><td>0.03751309269277813</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>8.01193</td><td>8.012326666666667</td><td>0.0005191231924009268</td><td>0.0776659383312411</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking-greek"><td>ahorn</td><td>cooking-greek</td><td>1198</td><td>26897</td><td>0.03751309269277813</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>8.01221</td><td>8.012366666666667</td><td>0.00016819301082105731</td><td>0.05505814466596348</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking"><td>ahorn</td><td>cooking</td><td>6714</td><td>479921</td><td>0.021296182771915705</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>9.31192</td><td>9.311923333333334</td><td>4.714045207731854e-06</td><td>1.9495799196665757</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking"><td>ahorn</td><td>cooking</td><td>6714</td><td>479921</td><td>0.021296182771915705</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>9.31192</td><td>9.311926666666666</td><td>4.714045207731854e-06</td><td>2.0370239166659303</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/cooking"><td>ahorn</td><td>cooking</td><td>6714</td><td>479921</td><td>0.021296182771915705</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>9.31192</td><td>9.311923333333334</td><td>4.714045207731854e-06</td><td>1.0837948710031924</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/karate-club"><td>ahorn</td><td>karate-club</td><td>34</td><td>78</td><td>0.13903743315508021</td><td>False</td><td>1.7.1</td><td>3</td><td>3</td><td>3.55089</td><td>3.55089</td><td>0.0</td><td>0.005429440667891565</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/karate-club"><td>ahorn</td><td>karate-club</td><td>34</td><td>78</td><td>0.13903743315508021</td><td>False</td><td>2.0.0</td><td>3</td><td>3</td><td>3.55089</td><td>3.5544666666666664</td><td>0.00505817050808783</td><td>0.005206190330985312</td><td></td><td></td></tr>
+<tr data-source="ahorn" data-label="ahorn/karate-club"><td>ahorn</td><td>karate-club</td><td>34</td><td>78</td><td>0.13903743315508021</td><td>False</td><td>2.15.1</td><td>3</td><td>3</td><td>3.55089</td><td>3.55089</td><td>0.0</td><td>0.005511472001671791</td><td></td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
 
 <script>
-const CHART_DATA = {"datasets": ["netzschleuder/dom", "ahorn/music-blues-reviews-detroit-blues"], "versions": ["1.7.1", "2.0.0", "2.15.1"], "metrics": {"avg_codelength": {"1.7.1": [2.56038, 1.73152], "2.0.0": [2.56038, 1.73152], "2.15.1": [2.56038, 1.73152]}, "avg_runtime_s": {"1.7.1": [0.21075396000233013, 0.06749614000145812], "2.0.0": [0.08131622000364587, 0.059961839998140934], "2.15.1": [0.7450133000005735, 0.9005009200016503]}, "avg_peak_ram_mb": {"1.7.1": [3.625, 3.20859375], "2.0.0": [2.33046875, 3.2125], "2.15.1": [4.44921875, 3.37890625]}}};
+const CHART_DATA = {"datasets": ["snap/p2p-Gnutella31", "snap/wiki-RfA", "snap/p2p-Gnutella08", "snap/Oregon-1", "snap/loc-Brightkite", "snap/email-Eu-core", "snap/p2p-Gnutella24", "snap/p2p-Gnutella06", "snap/sx-mathoverflow", "snap/wiki-Vote", "netzschleuder/plant_pol_kato", "netzschleuder/email_enron", "netzschleuder/macaques", "netzschleuder/crime", "netzschleuder/dutch_criticism", "netzschleuder/foodweb_little_rock", "netzschleuder/python_dependency", "netzschleuder/nematode_mammal", "netzschleuder/polblogs", "netzschleuder/fresh_webs", "ogb/ogbl-ddi", "paths/db1b-coupon", "paths/db1b-city", "ahorn/music-blues-reviews-chicago-blues", "ahorn/email-enron", "ahorn/music-blues-reviews-cajun-zydeco", "ahorn/semantic-scholar-coauth-sample", "ahorn/cooking-greek", "ahorn/cooking", "ahorn/karate-club"], "sources": ["ahorn", "netzschleuder", "ogb", "paths", "snap"], "info": {"snap/p2p-Gnutella31": {"nodes": 62586.0, "edges": 147892.0, "density": 3.7756978250607516e-05}, "snap/wiki-RfA": {"nodes": 26354.0, "edges": 81766.0, "density": 0.00011773244110402453}, "snap/p2p-Gnutella08": {"nodes": 6301.0, "edges": 20777.0, "density": 0.0005233989061952878}, "snap/Oregon-1": {"nodes": 10670.0, "edges": 22002.0, "density": 0.00038654852592138865}, "snap/loc-Brightkite": {"nodes": 58228.0, "edges": 214078.0, "density": 0.00012628324885460737}, "snap/email-Eu-core": {"nodes": 1005.0, "edges": 25571.0, "density": 0.025342411448732432}, "snap/p2p-Gnutella24": {"nodes": 26518.0, "edges": 65369.0, "density": 9.296226280497823e-05}, "snap/p2p-Gnutella06": {"nodes": 8717.0, "edges": 31525.0, "density": 0.0004149261703866251}, "snap/sx-mathoverflow": {"nodes": 24818.0, "edges": 239978.0, "density": 0.0003896326736661999}, "snap/wiki-Vote": {"nodes": 7115.0, "edges": 103689.0, "density": 0.0020485375110809584}, "netzschleuder/plant_pol_kato": {"nodes": 770.0, "edges": 1206.0, "density": 0.0040734298211541385}, "netzschleuder/email_enron": {"nodes": 36692.0, "edges": 367662.0, "density": 0.00027309755503535}, "netzschleuder/macaques": {"nodes": 62.0, "edges": 1187.0, "density": 0.3138551031200423}, "netzschleuder/crime": {"nodes": 1380.0, "edges": 1476.0, "density": 0.0015512185894000063}, "netzschleuder/dutch_criticism": {"nodes": 35.0, "edges": 80.0, "density": 0.13445378151260504}, "netzschleuder/foodweb_little_rock": {"nodes": 183.0, "edges": 2494.0, "density": 0.0748814027502552}, "netzschleuder/python_dependency": {"nodes": 58743.0, "edges": 108399.0, "density": 3.141379640348624e-05}, "netzschleuder/nematode_mammal": {"nodes": 30516.0, "edges": 61597.0, "density": 0.00013229656742201162}, "netzschleuder/polblogs": {"nodes": 1224.0, "edges": 19025.0, "density": 0.012709158343086484}, "netzschleuder/fresh_webs": {"nodes": 84.0, "edges": 227.0, "density": 0.032558806655192195}, "ogb/ogbl-ddi": {"nodes": 4267.0, "edges": 1067911.0, "density": 0.11733337464515507}, "paths/db1b-coupon": {"nodes": 424.0, "edges": 11251.0, "density": 0.06273138855435122}, "paths/db1b-city": {"nodes": 398.0, "edges": 8853.0, "density": 0.05602951786641014}, "ahorn/music-blues-reviews-chicago-blues": {"nodes": 404.0, "edges": 44486.0, "density": 0.546470776109869}, "ahorn/email-enron": {"nodes": 143.0, "edges": 2583.0, "density": 0.2544075642667192}, "ahorn/music-blues-reviews-cajun-zydeco": {"nodes": 18.0, "edges": 70.0, "density": 0.45751633986928103}, "ahorn/semantic-scholar-coauth-sample": {"nodes": 352.0, "edges": 1474.0, "density": 0.02386039886039886}, "ahorn/cooking-greek": {"nodes": 1198.0, "edges": 26897.0, "density": 0.03751309269277813}, "ahorn/cooking": {"nodes": 6714.0, "edges": 479921.0, "density": 0.021296182771915705}, "ahorn/karate-club": {"nodes": 34.0, "edges": 78.0, "density": 0.13903743315508021}}, "versions": ["1.7.1", "2.0.0", "2.15.1"], "metrics": {"avg_codelength": {"1.7.1": [10.974333333333332, 6.136006666666667, 9.32617, 7.98693, 10.0917, 8.567446666666667, 10.511966666666666, 10.382733333333332, 11.5738, 9.941396666666668, 6.091763333333334, 10.206033333333332, 4.686876666666667, 3.7524966666666666, 4.643056666666667, 3.836876666666667, 5.92803, 7.646916666666667, 7.59659, 3.9982066666666665, 11.3487, 7.62699, 7.498266666666667, 8.39197, 4.952593333333333, 4.08804, 3.8449, 8.012106666666666, 9.311923333333334, 3.55089], "2.0.0": [10.972733333333332, 6.135833333333333, 9.320576666666666, 7.98856, 10.079266666666667, 8.17519, 10.509766666666666, 10.388133333333334, 9.193596666666666, 9.941313333333333, 6.090143333333334, 10.179400000000001, 4.6858233333333335, 3.7508600000000003, 4.673653333333333, 3.76262, 5.92125, 7.649013333333333, 7.5949333333333335, 4.001746666666667, 11.348766666666666, 7.628106666666667, 7.496866666666667, 8.39197, 4.94145, 4.08804, 3.8449, 8.012326666666667, 9.311926666666666, 3.5544666666666664], "2.15.1": [10.972233333333334, 6.131936666666666, 9.315100000000001, 7.99495, 10.0868, 8.177803333333333, 10.514266666666668, 10.395333333333333, 9.163156666666668, 9.947556666666667, 6.102153333333333, 10.168266666666668, 4.716716666666667, 3.75895, 4.650673333333334, 3.7650566666666667, 5.916806666666667, 7.66231, 7.595073333333334, 4.019503333333334, 11.3487, 7.626873333333333, 7.49831, 8.39197, 4.94145, 4.08804, 3.8407733333333334, 8.012366666666667, 9.311923333333334, 3.55089]}, "avg_runtime_s": {"1.7.1": [7.760393277666783, 2.5462447623334206, 0.4026713119989533, 0.3135334263351979, 5.188733233000676, 0.06737293799960753, 1.853214578666666, 0.3536791756656991, 2.27236224366546, 0.6050959433341632, 0.014722923333465587, 4.104396274667427, 0.007491852333866215, 0.03675078966625733, 0.005234411335550249, 0.010580474998278078, 2.646478381999865, 1.2534232010002597, 0.07718654366423532, 0.007897150668820055, 3.936716168333078, 0.03147983399928004, 0.02615351800098627, 0.0556797793348475, 0.01050822466640966, 0.004558665333509755, 0.013687064999733897, 0.0715415946712407, 1.9495799196665757, 0.005429440667891565], "2.0.0": [7.455379620669798, 2.6163830826675016, 0.4288522716694085, 0.2880629100012205, 5.433875047667243, 0.07122633733282176, 3.1526221866661217, 0.43162586933127994, 4.96143252599965, 0.6146661906677764, 0.014051054335141089, 4.234698869668743, 0.010642430332760947, 0.04341594732977683, 0.005144404334714636, 0.010819895998186743, 3.128201146333595, 1.2555207559974708, 0.08112884200090775, 0.007889492665223466, 4.646463354001753, 0.03201196533094238, 0.02714203466894105, 0.05620410832974206, 0.010385846665788753, 0.0044218513333665515, 0.013698832000955008, 0.0776659383312411, 2.0370239166659303, 0.005206190330985312], "2.15.1": [6.630702145669299, 2.5670347980000465, 0.37132082700069685, 0.21302215833566152, 3.8782796323309108, 0.04633116033316279, 1.995713213334966, 0.2704689373349538, 2.913619261669131, 0.5956114873333718, 0.013984553998549623, 2.8693580363372653, 0.0067591270005020005, 0.03673357433096195, 0.006216306998491443, 0.0118476793334897, 2.4089366756670643, 0.9851514636660189, 0.05305823600065196, 0.008344558998942375, 2.8973299689993532, 0.023422253667376935, 0.020357892331958283, 0.02845368333267591, 0.008649803334265016, 0.005062752999947406, 0.012892423335870262, 0.05505814466596348, 1.0837948710031924, 0.005511472001671791]}, "avg_peak_ram_mb": {"1.7.1": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null], "2.0.0": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null], "2.15.1": [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]}}};
 const METRICS = [{"key": "avg_codelength", "title": "Average codelength (bits, lower is better)"}, {"key": "avg_runtime_s", "title": "Average runtime (s, lower is better)"}, {"key": "avg_peak_ram_mb", "title": "Average peak RAM (MB, lower is better)"}];
 const SLOT_VARS = ["--slot-1", "--slot-2", "--slot-3", "--slot-4"];
 
@@ -112,6 +299,107 @@ function slotColor(index) {
 }
 
 const charts = [];
+const selectedSources = new Set(CHART_DATA.sources || []);
+
+function sourceOf(label) {
+  return label.split("/")[0];
+}
+
+function renderFilter() {
+  const bar = document.getElementById("source-filter");
+  if (!CHART_DATA.sources || !CHART_DATA.sources.length) {
+    bar.style.display = "none";
+    return;
+  }
+  bar.innerHTML = "";
+  for (const source of CHART_DATA.sources) {
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = selectedSources.has(source);
+    box.addEventListener("change", () => {
+      box.checked ? selectedSources.add(source) : selectedSources.delete(source);
+      applyFilter();
+    });
+    label.append(box, " " + source);
+    bar.appendChild(label);
+  }
+  const row = document.createElement("div");
+  row.className = "btn-row";
+  bar.appendChild(row);
+  for (const [text, all] of [["All", true], ["None", false]]) {
+    const btn = document.createElement("button");
+    btn.textContent = text;
+    btn.addEventListener("click", () => {
+      selectedSources.clear();
+      if (all) CHART_DATA.sources.forEach((s) => selectedSources.add(s));
+      renderFilter();
+      applyFilter();
+    });
+    row.appendChild(btn);
+  }
+}
+
+function renderSortControls() {
+  const select = document.getElementById("sort-key");
+  const options = [
+    ["csv", "CSV order"],
+    ["nodes", "Number of nodes"],
+    ["edges", "Number of edges"],
+    ["density", "Density"],
+  ];
+  for (const { key, title } of METRICS) {
+    for (const version of CHART_DATA.versions) {
+      options.push([`metric:${key}:${version}`, `${title.split(" (")[0]} — Infomap ${version}`]);
+    }
+  }
+  select.innerHTML = options.map(([v, t]) => `<option value="${v}">${t}</option>`).join("");
+  select.addEventListener("change", applyFilter);
+  const dirBtn = document.getElementById("sort-dir");
+  dirBtn.addEventListener("click", () => {
+    const asc = dirBtn.dataset.dir !== "asc";
+    dirBtn.dataset.dir = asc ? "asc" : "desc";
+    dirBtn.innerHTML = asc ? "Ascending &uarr;" : "Descending &darr;";
+    applyFilter();
+  });
+}
+
+function sortValue(label, i) {
+  const key = document.getElementById("sort-key").value;
+  if (key === "csv") return i;
+  if (key.startsWith("metric:")) {
+    const [, metric, version] = key.split(":");
+    return CHART_DATA.metrics[metric][version][i];
+  }
+  return CHART_DATA.info[label][key];
+}
+
+// [label, original index] pairs for the selected sources, in the chosen order.
+// Missing values always sink to the end regardless of direction.
+function orderedDatasets() {
+  const asc = document.getElementById("sort-dir").dataset.dir === "asc";
+  return CHART_DATA.datasets
+    .map((label, i) => [label, i, sortValue(label, i)])
+    .filter(([label]) => selectedSources.has(sourceOf(label)))
+    .sort((a, b) => {
+      if (a[2] == null) return b[2] == null ? a[1] - b[1] : 1;
+      if (b[2] == null) return -1;
+      return (asc ? a[2] - b[2] : b[2] - a[2]) || a[1] - b[1];
+    })
+    .map(([label, i]) => [label, i]);
+}
+
+function applyFilter() {
+  document.querySelectorAll("tbody tr[data-source]").forEach((tr) => {
+    tr.style.display = selectedSources.has(tr.dataset.source) ? "" : "none";
+  });
+  const tbody = document.querySelector("tbody");
+  const rank = new Map(orderedDatasets().map(([label], pos) => [label, pos]));
+  Array.from(tbody.rows)
+    .sort((a, b) => (rank.get(a.dataset.label) ?? Infinity) - (rank.get(b.dataset.label) ?? Infinity))
+    .forEach((tr) => tbody.appendChild(tr));
+  renderCharts();
+}
 
 function renderCharts() {
   const container = document.getElementById("charts");
@@ -121,26 +409,47 @@ function renderCharts() {
   charts.length = 0;
   container.innerHTML = "";
 
+  const keep = orderedDatasets();
+  if (!keep.length) {
+    container.innerHTML = '<p class="empty">No sources selected.</p>';
+    return;
+  }
+  const labels = keep.map(([label]) => label);
+
   for (const { key, title } of METRICS) {
     const box = document.createElement("div");
-    box.className = "chart-box";
-    box.innerHTML = `<h2>${title}</h2><canvas></canvas>`;
+    box.className = key === METRICS[0].key ? "chart-box wide" : "chart-box";
+    box.innerHTML = `<h2>${title}</h2><div class="canvas-wrap"><canvas></canvas></div>`;
     container.appendChild(box);
 
     const series = CHART_DATA.metrics[key];
     const datasets = CHART_DATA.versions.map((version, i) => ({
       label: version,
-      data: series[version],
+      data: keep.map(([, i]) => series[version][i]),
       backgroundColor: slotColor(i),
+      borderColor: slotColor(i),
+      showLine: true,
+      borderWidth: 2,
+      fill: false,
+      pointRadius: 6,
+      pointHoverRadius: 8,
     }));
 
     const chart = new Chart(box.querySelector("canvas"), {
-      type: "bar",
-      data: { labels: CHART_DATA.datasets, datasets },
+      type: "line",
+      data: { labels, datasets },
       options: {
-        plugins: { legend: { display: true, position: "top" } },
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: {
+            display: true,
+            position: "top",
+            title: { display: true, text: "Infomap version", font: { weight: "bold" } },
+          },
+        },
         scales: {
-          x: { ticks: { autoSkip: false, maxRotation: 30, minRotation: 0 } },
+          x: { offset: true, ticks: { autoSkip: false, maxRotation: 30, minRotation: 0 } },
           y: { beginAtZero: true },
         },
       },
@@ -156,7 +465,9 @@ document.getElementById("theme-toggle").addEventListener("click", () => {
   renderCharts();
 });
 
-renderCharts();
+renderFilter();
+renderSortControls();
+applyFilter();
 </script>
 </body>
 </html>

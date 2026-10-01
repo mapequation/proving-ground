@@ -62,6 +62,15 @@ def build_chart_data(rows: list[dict]) -> dict:
 
     return {
         "datasets": dataset_labels,
+        "sources": sorted({r["source"] for r in rows}),
+        "info": {
+            f"{r['source']}/{r['dataset']}": {
+                "nodes": to_number(r["nodes"]),
+                "edges": to_number(r["edges"]),
+                "density": to_number(r["density"]),
+            }
+            for r in rows
+        },
         "versions": versions,
         "metrics": {key: series_for(key) for key, _ in METRICS},
     }
@@ -71,7 +80,7 @@ def render_html(rows: list[dict], chart_data: dict) -> str:
     fieldnames = list(rows[0].keys()) if rows else []
     table_header = "".join(f"<th>{name}</th>" for name in fieldnames)
     table_rows = "\n".join(
-        "<tr>" + "".join(f"<td>{row.get(name, '')}</td>" for name in fieldnames) + "</tr>"
+        f'<tr data-source="{row["source"]}" data-label="{row["source"]}/{row["dataset"]}">' + "".join(f"<td>{row.get(name, '')}</td>" for name in fieldnames) + "</tr>"
         for row in rows
     )
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
@@ -128,33 +137,100 @@ def render_html(rows: list[dict], chart_data: dict) -> str:
     font-family: system-ui, sans-serif;
     color: var(--text-primary);
     background: var(--surface-1);
-    max-width: 1100px;
+    max-width: 1440px;
     margin: 0 auto;
     padding: 1.5rem 1rem 3rem;
   }}
   h1 {{ font-size: 1.4rem; margin-bottom: 0.25rem; }}
   .subtitle {{ color: var(--text-secondary); margin-top: 0; }}
-  #theme-toggle {{
-    float: right;
-    background: var(--surface-2);
+  .intro {{
+    max-width: 75ch;
+    line-height: 1.5;
+    color: var(--text-secondary);
+    margin-bottom: 1.5rem;
+  }}
+  .intro p {{ margin: 0 0 0.6rem; }}
+  .intro ul {{ margin: 0 0 0.6rem; padding-left: 1.25rem; }}
+  .intro strong {{ color: var(--text-primary); }}
+  .intro a {{ color: var(--slot-1); }}
+  button, select {{
+    font: inherit;
+    font-size: 0.9rem;
+    background: var(--surface-1);
     color: var(--text-primary);
     border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 0.4rem 0.8rem;
+    padding: 0.3rem 0.7rem;
     cursor: pointer;
+  }}
+  #theme-toggle {{ float: right; background: var(--surface-2); }}
+
+  .layout {{
+    display: grid;
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+  }}
+  .sidebar {{
+    position: sticky;
+    top: 1rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    background: var(--surface-2);
+  }}
+  .panel-section + .panel-section {{
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+  }}
+  .panel-section h3 {{
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-secondary);
+    margin: 0 0 0.6rem;
+  }}
+  #source-filter {{ display: flex; flex-direction: column; gap: 0.4rem; }}
+  #source-filter label {{ cursor: pointer; }}
+  .btn-row {{ display: flex; gap: 0.5rem; margin-top: 0.4rem; }}
+  #sort-controls {{ display: flex; flex-direction: column; gap: 0.5rem; }}
+  #sort-key {{ width: 100%; }}
+
+  #charts {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.5rem;
   }}
   .chart-box {{
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 1rem;
-    margin-bottom: 1.5rem;
     background: var(--surface-2);
+    min-width: 0;
   }}
+  .chart-box.wide {{ grid-column: 1 / -1; }}
   .chart-box h2 {{ font-size: 1rem; margin: 0 0 0.75rem; }}
+  .chart-box .canvas-wrap {{ position: relative; height: 320px; }}
+  .chart-box.wide .canvas-wrap {{ height: 360px; }}
+
+  .results {{
+    margin-top: 2.5rem;
+    padding-top: 1.5rem;
+    border-top: 2px solid var(--border);
+  }}
+  .results h2 {{ font-size: 1.1rem; margin: 0 0 0.75rem; }}
+  .table-wrap {{ overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }}
   table {{ border-collapse: collapse; width: 100%; font-size: 0.85rem; }}
-  th, td {{ border: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; }}
-  th {{ background: var(--surface-2); color: var(--text-secondary); }}
+  th, td {{ border-bottom: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; white-space: nowrap; }}
+  th {{ background: var(--surface-2); color: var(--text-secondary); position: sticky; top: 0; }}
   .empty {{ color: var(--text-secondary); font-style: italic; }}
+
+  @media (max-width: 900px) {{
+    .layout {{ grid-template-columns: minmax(0, 1fr); }}
+    .sidebar {{ position: static; }}
+    #charts {{ grid-template-columns: minmax(0, 1fr); }}
+  }}
 </style>
 </head>
 <body>
@@ -163,15 +239,51 @@ def render_html(rows: list[dict], chart_data: dict) -> str:
   <h1>Infomap Benchmark Report</h1>
   <p class="subtitle">{len(rows)} (dataset, version) rows &middot; generated from benchmark_results.csv</p>
 
-  <div id="charts">{'<p class="empty">No rows in benchmark_results.csv yet.</p>' if not rows else ''}</div>
+  <div class="intro">
+    <p>Welcome! This report compares how different releases of
+    <a href="https://www.mapequation.org/infomap/" target="_blank" rel="noopener">Infomap</a>
+    perform on the same set of real-world networks. Each network was clustered several times with
+    every version, and the results were averaged.</p>
+    <ul>
+      <li><strong>Average codelength</strong> (bits): the quality of the community partition found.
+      Lower means a better compression of random-walk flow, so a better partition.</li>
+      <li><strong>Average runtime</strong> (s): wall-clock time per run.</li>
+      <li><strong>Average peak RAM</strong> (MB): highest memory use during a run.</li>
+    </ul>
+    <p>Networks are on the horizontal axis and each colour is one Infomap version. Use the panel
+    on the left to show only some network sources or to re-order the networks, for example by
+    size or by how one version performed. The full numbers are in the table at the bottom.</p>
+  </div>
 
-  <h2>Full results table</h2>
-  <table>
-    <thead><tr>{table_header}</tr></thead>
-    <tbody>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="panel-section">
+        <h3>Source</h3>
+        <div id="source-filter"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Order by</h3>
+        <div id="sort-controls">
+          <select id="sort-key"></select>
+          <button id="sort-dir" data-dir="asc">Ascending &uarr;</button>
+        </div>
+      </div>
+    </aside>
+
+    <main id="charts">{'<p class="empty">No rows in benchmark_results.csv yet.</p>' if not rows else ''}</main>
+  </div>
+
+  <section class="results">
+    <h2>Full results table</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>{table_header}</tr></thead>
+        <tbody>
 {table_rows}
-    </tbody>
-  </table>
+        </tbody>
+      </table>
+    </div>
+  </section>
 </div>
 
 <script>
@@ -186,6 +298,107 @@ function slotColor(index) {{
 }}
 
 const charts = [];
+const selectedSources = new Set(CHART_DATA.sources || []);
+
+function sourceOf(label) {{
+  return label.split("/")[0];
+}}
+
+function renderFilter() {{
+  const bar = document.getElementById("source-filter");
+  if (!CHART_DATA.sources || !CHART_DATA.sources.length) {{
+    bar.style.display = "none";
+    return;
+  }}
+  bar.innerHTML = "";
+  for (const source of CHART_DATA.sources) {{
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = selectedSources.has(source);
+    box.addEventListener("change", () => {{
+      box.checked ? selectedSources.add(source) : selectedSources.delete(source);
+      applyFilter();
+    }});
+    label.append(box, " " + source);
+    bar.appendChild(label);
+  }}
+  const row = document.createElement("div");
+  row.className = "btn-row";
+  bar.appendChild(row);
+  for (const [text, all] of [["All", true], ["None", false]]) {{
+    const btn = document.createElement("button");
+    btn.textContent = text;
+    btn.addEventListener("click", () => {{
+      selectedSources.clear();
+      if (all) CHART_DATA.sources.forEach((s) => selectedSources.add(s));
+      renderFilter();
+      applyFilter();
+    }});
+    row.appendChild(btn);
+  }}
+}}
+
+function renderSortControls() {{
+  const select = document.getElementById("sort-key");
+  const options = [
+    ["csv", "CSV order"],
+    ["nodes", "Number of nodes"],
+    ["edges", "Number of edges"],
+    ["density", "Density"],
+  ];
+  for (const {{ key, title }} of METRICS) {{
+    for (const version of CHART_DATA.versions) {{
+      options.push([`metric:${{key}}:${{version}}`, `${{title.split(" (")[0]}} — Infomap ${{version}}`]);
+    }}
+  }}
+  select.innerHTML = options.map(([v, t]) => `<option value="${{v}}">${{t}}</option>`).join("");
+  select.addEventListener("change", applyFilter);
+  const dirBtn = document.getElementById("sort-dir");
+  dirBtn.addEventListener("click", () => {{
+    const asc = dirBtn.dataset.dir !== "asc";
+    dirBtn.dataset.dir = asc ? "asc" : "desc";
+    dirBtn.innerHTML = asc ? "Ascending &uarr;" : "Descending &darr;";
+    applyFilter();
+  }});
+}}
+
+function sortValue(label, i) {{
+  const key = document.getElementById("sort-key").value;
+  if (key === "csv") return i;
+  if (key.startsWith("metric:")) {{
+    const [, metric, version] = key.split(":");
+    return CHART_DATA.metrics[metric][version][i];
+  }}
+  return CHART_DATA.info[label][key];
+}}
+
+// [label, original index] pairs for the selected sources, in the chosen order.
+// Missing values always sink to the end regardless of direction.
+function orderedDatasets() {{
+  const asc = document.getElementById("sort-dir").dataset.dir === "asc";
+  return CHART_DATA.datasets
+    .map((label, i) => [label, i, sortValue(label, i)])
+    .filter(([label]) => selectedSources.has(sourceOf(label)))
+    .sort((a, b) => {{
+      if (a[2] == null) return b[2] == null ? a[1] - b[1] : 1;
+      if (b[2] == null) return -1;
+      return (asc ? a[2] - b[2] : b[2] - a[2]) || a[1] - b[1];
+    }})
+    .map(([label, i]) => [label, i]);
+}}
+
+function applyFilter() {{
+  document.querySelectorAll("tbody tr[data-source]").forEach((tr) => {{
+    tr.style.display = selectedSources.has(tr.dataset.source) ? "" : "none";
+  }});
+  const tbody = document.querySelector("tbody");
+  const rank = new Map(orderedDatasets().map(([label], pos) => [label, pos]));
+  Array.from(tbody.rows)
+    .sort((a, b) => (rank.get(a.dataset.label) ?? Infinity) - (rank.get(b.dataset.label) ?? Infinity))
+    .forEach((tr) => tbody.appendChild(tr));
+  renderCharts();
+}}
 
 function renderCharts() {{
   const container = document.getElementById("charts");
@@ -195,26 +408,47 @@ function renderCharts() {{
   charts.length = 0;
   container.innerHTML = "";
 
+  const keep = orderedDatasets();
+  if (!keep.length) {{
+    container.innerHTML = '<p class="empty">No sources selected.</p>';
+    return;
+  }}
+  const labels = keep.map(([label]) => label);
+
   for (const {{ key, title }} of METRICS) {{
     const box = document.createElement("div");
-    box.className = "chart-box";
-    box.innerHTML = `<h2>${{title}}</h2><canvas></canvas>`;
+    box.className = key === METRICS[0].key ? "chart-box wide" : "chart-box";
+    box.innerHTML = `<h2>${{title}}</h2><div class="canvas-wrap"><canvas></canvas></div>`;
     container.appendChild(box);
 
     const series = CHART_DATA.metrics[key];
     const datasets = CHART_DATA.versions.map((version, i) => ({{
       label: version,
-      data: series[version],
+      data: keep.map(([, i]) => series[version][i]),
       backgroundColor: slotColor(i),
+      borderColor: slotColor(i),
+      showLine: true,
+      borderWidth: 2,
+      fill: false,
+      pointRadius: 6,
+      pointHoverRadius: 8,
     }}));
 
     const chart = new Chart(box.querySelector("canvas"), {{
-      type: "bar",
-      data: {{ labels: CHART_DATA.datasets, datasets }},
+      type: "line",
+      data: {{ labels, datasets }},
       options: {{
-        plugins: {{ legend: {{ display: true, position: "top" }} }},
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {{
+          legend: {{
+            display: true,
+            position: "top",
+            title: {{ display: true, text: "Infomap version", font: {{ weight: "bold" }} }},
+          }},
+        }},
         scales: {{
-          x: {{ ticks: {{ autoSkip: false, maxRotation: 30, minRotation: 0 }} }},
+          x: {{ offset: true, ticks: {{ autoSkip: false, maxRotation: 30, minRotation: 0 }} }},
           y: {{ beginAtZero: true }},
         }},
       }},
@@ -230,7 +464,9 @@ document.getElementById("theme-toggle").addEventListener("click", () => {{
   renderCharts();
 }});
 
-renderCharts();
+renderFilter();
+renderSortControls();
+applyFilter();
 </script>
 </body>
 </html>
