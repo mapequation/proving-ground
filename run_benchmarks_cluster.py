@@ -443,12 +443,38 @@ def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num
     }
 
 
-def completed_rows(output_csv: Path) -> set[tuple[str, str, str]]:
-    """(source, dataset, version) triples already present in the output CSV."""
+def is_retryable(row: dict) -> bool:
+    """Every trial failed, for a reason other than the timeout.
+
+    A crash or a binary that would not start (e.g. a missing library on one
+    node type) may well succeed next time; a network that timed out would
+    only time out again.
+    """
+    return row["trials_succeeded"] == "0" and "timeout" not in row["errors"]
+
+
+def completed_rows(output_csv: Path, source_names: list[str]) -> set[tuple[str, str, str]]:
+    """(source, dataset, version) triples already finished in the output CSV.
+
+    Retryable rows of the sources about to run are removed from the file
+    first, so they run again and their new result replaces them.
+    """
     if not output_csv.exists():
         return set()
     with open(output_csv, newline="", encoding="utf-8") as f:
-        return {(row["source"], row["dataset"], row["infomap_version"]) for row in csv.DictReader(f)}
+        rows = list(csv.DictReader(f))
+
+    keep = [row for row in rows if not (row["source"] in source_names and is_retryable(row))]
+    if len(keep) < len(rows):
+        print(f"Retrying {len(rows) - len(keep)} rows in which every trial failed")
+        partial = output_csv.with_name(output_csv.name + ".part")
+        with open(partial, "w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+            writer.writeheader()
+            writer.writerows(keep)
+        partial.replace(output_csv)
+
+    return {(row["source"], row["dataset"], row["infomap_version"]) for row in keep}
 
 
 def parse_args() -> argparse.Namespace:
@@ -523,7 +549,7 @@ def main() -> None:
 
     if args.no_resume and args.output.exists():
         args.output.unlink()
-    done = completed_rows(args.output)
+    done = completed_rows(args.output, source_names)
     if done:
         print(f"Resuming: {len(done)} rows already in {args.output}")
 
