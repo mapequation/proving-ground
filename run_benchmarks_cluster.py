@@ -1,17 +1,36 @@
-"""Benchmark multiple compiled Infomap binaries against sample datasets.
+"""Benchmark compiled Infomap binaries on every reasonably sized network.
 
-For two small-to-medium networks from each of the six sources exposed by
-``mapequation-networks`` (snap, netzschleuder, ogb, pyg, paths, ahorn), runs
-every Infomap executable found in ``bin/`` several times and aggregates
-codelength / runtime / peak-RAM statistics into benchmark_results.csv.
+Walks the catalogs of the ``mapequation-networks`` sources (smallest network
+first) and, for every network within the size limits, runs each Infomap
+binary in ``bin/`` several times, recording codelength / runtime / peak-RAM
+statistics in a CSV.
+
+Built for unattended cluster runs:
+
+- Only one network is handled at a time. Its edges are streamed straight from
+  the downloaded file into an Infomap link-list (no networkx graph), and
+  reading stops as soon as the edge count passes the limit.
+- Downloads and converted link-lists live under a persistent data root and are
+  reused by later runs; nothing there is ever deleted.
+- Each (network, version) row is appended to the CSV as soon as it is done,
+  and a restarted job skips rows already present.
+- Every Infomap run has a timeout.
+
+Typical use (one cluster job per source)::
+
+    python run_benchmarks_cluster.py --source snap
+    python run_benchmarks_cluster.py --dry-run          # list, download nothing
 
 Data-only: no plotting or HTML here by design.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
+import fnmatch
 import itertools
+import json
 import os
 import re
 import statistics
@@ -19,11 +38,12 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
-import networkx as nx
-from networks import ahorn, netzschleuder, ogb, paths, pyg, snap
+import networks
+from networks import netzschleuder, ogb, paths, pyg, snap
 
 try:
     import psutil
@@ -32,11 +52,12 @@ except ImportError:
 
 REPO_ROOT = Path(__file__).resolve().parent
 BIN_DIR = REPO_ROOT / "bin"
-OUTPUT_CSV = REPO_ROOT / "benchmark_results3.csv"
+DEFAULT_OUTPUT_CSV = REPO_ROOT / "benchmark_results3.csv"
 
-# The bin/*.exe files are built with the MSYS2 UCRT64 toolchain (see
-# bin/build_infomap.ps1) and won't start without its runtime DLLs on PATH.
-MSYS2_UCRT64_BIN = Path("C:/msys64/ucrt64/bin")
+# Persistent storage on the cluster: downloads go to <root>/cache, converted
+# Infomap link-lists to <root>/infomap_input. Override with --data-root or the
+# BENCHMARK_DATA_ROOT environment variable.
+DEFAULT_DATA_ROOT = Path("/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/Networks")
 
 SOURCES = {
     "snap": snap,
@@ -44,22 +65,59 @@ SOURCES = {
     "ogb": ogb,
     "pyg": pyg,
     "paths": paths,
-    "ahorn": ahorn,
+    # ahorn is left out for now: its networks are hypergraphs without an
+    # edges() stream, and the clique projection that to_networkx() builds can
+    # be far larger than the advertised size (a hyperedge of k nodes becomes
+    # ~k^2/2 edges). Re-enable once the projected size is checked first.
+    # "ahorn": ahorn,
 }
-# Small first pass: 3 datasets total rather than 2 per source (12 total).
-# To scale back up, raise TOTAL_DATASET_BUDGET (or set it to None for "no cap")
-# and DATASETS_PER_SOURCE together.
-DATASETS_PER_SOURCE = 15
-TOTAL_DATASET_BUDGET = 50
-MIN_NODES, MAX_NODES = 10, 1000000
-MAX_EDGES = 5000000
+
+MIN_NODES, MAX_NODES = 10, 1_000_000
+MAX_EDGES = 5_000_000
 NUM_TRIALS = 3
+INFOMAP_TIMEOUT_S = 3600
+
+# Networks whose catalogs give no node/edge counts are skipped (they include
+# multi-GB graphs such as ogbn-papers100M), except for these known-small ones.
+# Patterns are matched against "<source>/<name>".
+UNKNOWN_SIZE_ALLOWLIST = [
+    "pyg/LastFMAsia",
+    "pyg/FacebookPagePage",
+    "pyg/DeezerEurope",
+    "pyg/GemsecDeezer/*",
+    "pyg/WikipediaNetwork/crocodile",
+    "paths/wikispeedia",
+]
+
+# Deliberately pessimistic guess at Infomap's own memory use, used only to
+# refuse a run that clearly would not fit. Tighten it with the measured
+# avg_peak_ram_mb column once a few large networks have run.
+INFOMAP_BYTES_PER_NODE = 1000
+INFOMAP_BYTES_PER_EDGE = 1000
+
+FIELDNAMES = [
+    "source",
+    "dataset",
+    "nodes",
+    "edges",
+    "density",
+    "directed",
+    "infomap_version",
+    "trials_requested",
+    "trials_succeeded",
+    "min_codelength",
+    "avg_codelength",
+    "std_codelength",
+    "avg_runtime_s",
+    "avg_peak_ram_mb",
+    "errors",
+]
+
 
 @dataclass
 class DatasetInfo:
     source: str
     name: str
-    graph: nx.Graph
     network_path: Path
     directed: bool
     nodes: int
@@ -75,231 +133,187 @@ class TrialOutcome:
     error: str | None = None
 
 
+def log(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
 def sanitize(name: str) -> str:
     return re.sub(r"[^\w.-]+", "_", name).strip("_") or "dataset"
 
 
-# def load_small_datasets(source_name: str, module, work_dir: Path) -> list[DatasetInfo]:
-#     """Load up to DATASETS_PER_SOURCE small-to-medium networks from one source.
+def is_allowlisted(source_name: str, name: str) -> bool:
+    key = f"{source_name}/{name}"
+    return any(fnmatch.fnmatchcase(key, pattern) for pattern in UNKNOWN_SIZE_ALLOWLIST)
 
-#     Tries the source's own catalog, smallest advertised size first, skipping
-#     (and logging) any dataset that fails to download, fails to convert to a
-#     graph, or falls outside the size budget once actually loaded.
-#     """
-#     try:
-#         candidates = list(module.datasets())
-#     except Exception as exc:
-#         print(f"[{source_name}] could not list catalog: {exc}", file=sys.stderr)
-#         return []
 
-#     def size_key(dataset):
-#         n = getattr(dataset, "nodes", None)
-#         return (n is None, n or 0)
+def select_candidates(source_name: str, module, limits: argparse.Namespace) -> list:
+    """Catalog entries that pass every check possible *before* downloading.
 
-#     # candidates.sort(key=size_key)
-#     random.seed(42)  # A reprodukálhatóságért
-#     random.shuffle(candidates)
-
-#     accepted: list[DatasetInfo] = []
-#     for dataset in candidates:
-#         if len(accepted) >= DATASETS_PER_SOURCE:
-#             break
-
-#         advertised_nodes = getattr(dataset, "nodes", None)
-#         advertised_edges = getattr(dataset, "edges", None)
-
-#         # Require a size estimate *before* downloading anything -- some
-#         # sources (notably ogb) often don't advertise nodes/edges at all, and
-#         # without this gate a candidate with unknown size can turn out to be
-#         # a multi-GB benchmark graph that gets downloaded and materialised in
-#         # full before the post-load size check ever gets a chance to reject
-#         # it. Skipping unknowns is a real loss of recall on sources with
-#         # sparse metadata, but never downloading blind is worth that.
-#         # if advertised_nodes is None or advertised_edges is None:
-#         #     print(
-#         #         f"[{source_name}/{dataset.name}] skipped, no advertised size (won't download blind)",
-#         #         file=sys.stderr,
-#         #     )
-#         #     continue
-
-#         if advertised_edges > advertised_nodes * max(advertised_nodes - 1, 1):
-#             # A catalog's advertised nodes/edges are occasionally about
-#             # something other than a simple graph (e.g. SNAP's "wiki-meta"
-#             # entry, which reports nodes=2/edges=250 but is actually a 60+ MB
-#             # Wikipedia dump).
-#             print(
-#                 f"[{source_name}/{dataset.name}] skipped, inconsistent metadata "
-#                 f"(nodes={advertised_nodes}, edges={advertised_edges})",
-#                 file=sys.stderr,
-#             )
-#             continue
-
-#         if not (MIN_NODES <= advertised_nodes <= MAX_NODES) or advertised_edges > MAX_EDGES:
-#             print(
-#                 f"[{source_name}/{dataset.name}] skipped, advertised size out of budget "
-#                 f"(nodes={advertised_nodes}, edges={advertised_edges})",
-#                 file=sys.stderr,
-#             )
-#             continue
-
-#         try:
-#             handle = module.load(dataset.name)
-#             graph = handle.to_networkx()
-#         except Exception as exc:
-#             print(f"[{source_name}/{dataset.name}] skipped, could not load: {exc}", file=sys.stderr)
-#             continue
-
-#         n_nodes = graph.number_of_nodes()
-#         n_edges = graph.number_of_edges()
-#         if not (MIN_NODES <= n_nodes <= MAX_NODES) or n_edges > MAX_EDGES:
-#             print(
-#                 f"[{source_name}/{dataset.name}] skipped, out of size budget "
-#                 f"(nodes={n_nodes}, edges={n_edges})",
-#                 file=sys.stderr,
-#             )
-#             continue
-
-#         network_path = work_dir / f"{source_name}_{sanitize(dataset.name)}.net"
-#         write_edge_list(graph, network_path)
-#         accepted.append(
-#             DatasetInfo(
-#                 source=source_name,
-#                 name=dataset.name,
-#                 graph=graph,
-#                 network_path=network_path,
-#                 directed=isinstance(graph, nx.DiGraph),
-#                 nodes=n_nodes,
-#                 edges=n_edges,
-#                 density=nx.density(graph),
-#             )
-#         )
-
-#     if len(accepted) < DATASETS_PER_SOURCE:
-#         print(
-#             f"[{source_name}] only found {len(accepted)}/{DATASETS_PER_SOURCE} "
-#             "datasets within the size budget",
-#             file=sys.stderr,
-#         )
-#     return accepted
-
-import random
-
-def load_small_datasets(source_name: str, module, work_dir: Path) -> list[DatasetInfo]:
-    """Load DATASETS_PER_SOURCE networks from one source.
-
-    Includes stratified sampling across small, medium, and larger graphs,
-    permits downloading blind when size metadata is missing, and uses
-    significantly higher size limits.
+    Sorted smallest first (by advertised edges, then nodes), allowlisted
+    entries of unknown size last.
     """
     try:
         candidates = list(module.datasets())
     except Exception as exc:
-        print(f"[{source_name}] could not list catalog: {exc}", file=sys.stderr)
+        log(f"[{source_name}] could not list catalog: {exc}")
         return []
 
-    # Generáljunk egy véletlenszerű sorrendet, hogy ne csak a legkisebb hálózatokat vegye előre
-    random.seed(42)
-    random.shuffle(candidates)
-
-    accepted: list[DatasetInfo] = []
+    selected = []
     for dataset in candidates:
-        if len(accepted) >= DATASETS_PER_SOURCE:
-            break
+        tag = f"[{source_name}/{dataset.name}]"
+        nodes = getattr(dataset, "nodes", None)
+        edges = getattr(dataset, "edges", None)
 
-        advertised_nodes = getattr(dataset, "nodes", None)
-        advertised_edges = getattr(dataset, "edges", None)
-
-        # Ha van előre megadott méret-metaadat, szűrjük a megemelt kerettel (500k csomópont / 5M él)
-        if advertised_nodes is not None and advertised_edges is not None:
-            if advertised_nodes > MAX_NODES or advertised_edges > MAX_EDGES:
-                print(
-                    f"[{source_name}/{dataset.name}] skipped, advertised size out of budget "
-                    f"(nodes={advertised_nodes}, edges={advertised_edges})",
-                    file=sys.stderr,
-                )
-                continue
-
-            if advertised_edges > advertised_nodes * max(advertised_nodes - 1, 1):
-                print(
-                    f"[{source_name}/{dataset.name}] skipped, inconsistent metadata "
-                    f"(nodes={advertised_nodes}, edges={advertised_edges})",
-                    file=sys.stderr,
-                )
-                continue
-
-        # Betöltés megkísérlése (vakon is, ha nincs méret-metaadat)
-        try:
-            handle = module.load(dataset.name)
-            graph = handle.to_networkx()
-        except Exception as exc:
-            print(f"[{source_name}/{dataset.name}] skipped, could not load: {exc}", file=sys.stderr)
+        if nodes is not None and not (limits.min_nodes <= nodes <= limits.max_nodes):
+            log(f"{tag} skipped, advertised nodes out of range (nodes={nodes})")
             continue
-
-        n_nodes = graph.number_of_nodes()
-        n_edges = graph.number_of_edges()
-
-        # Letöltés utáni szigorúbb ellenőrzés a megemelt MAX korlátokkal
-        if not (MIN_NODES <= n_nodes <= MAX_NODES) or n_edges > MAX_EDGES:
-            print(
-                f"[{source_name}/{dataset.name}] skipped, out of size budget "
-                f"(nodes={n_nodes}, edges={n_edges})",
-                file=sys.stderr,
-            )
+        if edges is not None and edges > limits.max_edges:
+            log(f"{tag} skipped, advertised edges over limit (edges={edges})")
             continue
+        if nodes is None or edges is None:
+            if not is_allowlisted(source_name, dataset.name):
+                log(f"{tag} skipped, no advertised size (won't download blind)")
+                continue
+        elif edges > nodes * max(nodes - 1, 1):
+            # A catalog's advertised nodes/edges are occasionally about
+            # something other than a simple graph (e.g. SNAP's "wiki-meta"
+            # entry, which reports nodes=2/edges=250 but is actually a 60+ MB
+            # Wikipedia dump).
+            log(f"{tag} skipped, inconsistent metadata (nodes={nodes}, edges={edges})")
+            continue
+        selected.append(dataset)
 
-        network_path = work_dir / f"{source_name}_{sanitize(dataset.name)}.net"
-        write_edge_list(graph, network_path)
-        accepted.append(
-            DatasetInfo(
-                source=source_name,
-                name=dataset.name,
-                graph=graph,
-                network_path=network_path,
-                directed=isinstance(graph, nx.DiGraph),
-                nodes=n_nodes,
-                edges=n_edges,
-                density=nx.density(graph),
-            )
-        )
+    def size_key(dataset):
+        nodes = getattr(dataset, "nodes", None)
+        edges = getattr(dataset, "edges", None)
+        return (edges is None, edges or 0, nodes or 0)
 
-    if len(accepted) < DATASETS_PER_SOURCE:
-        print(
-            f"[{source_name}] only found {len(accepted)}/{DATASETS_PER_SOURCE} "
-            "datasets within the size budget",
-            file=sys.stderr,
-        )
-    return accepted
+    selected.sort(key=size_key)
+    return selected
 
-def write_edge_list(graph: nx.Graph, path: Path) -> None:
-    """Write a minimal Infomap-readable link-list: 'u v weight' per line.
 
-    Node labels are remapped to 0..n-1 first. Infomap's plain link-list
-    format (as opposed to Pajek) only accepts integer node ids, and several
-    datasets carry non-numeric labels (e.g. word/text networks), which would
-    otherwise make every version fail to parse the file.
+def stream_link_list(handle, path: Path, directed: bool, max_edges: int) -> tuple[int, int] | None:
+    """Write an Infomap link-list straight from the downloaded file.
+
+    Node labels are remapped to 0..n-1, since Infomap's plain link-list format
+    only accepts integer ids and several datasets carry text labels. Repeated
+    edges are dropped (and u-v / v-u merged when undirected), matching what a
+    networkx graph used to give. Returns (nodes, edges), or None as soon as
+    the edge count passes *max_edges*.
     """
-    node_ids = {node: index for index, node in enumerate(graph.nodes())}
-    with open(path, "w", encoding="utf-8") as f:
-        for u, v, data in graph.edges(data=True):
-            weight = data.get("weight", 1.0)
-            f.write(f"{node_ids[u]} {node_ids[v]} {weight}\n")
+    node_ids: dict[str, int] = {}
+    seen: set[int] = set()  # (a << 32) | b: far smaller than a set of tuples
+    partial = path.with_name(path.name + ".part")
+    with open(partial, "w", encoding="utf-8") as f:
+        for u, v in handle.edges():
+            a = node_ids.setdefault(u, len(node_ids))
+            b = node_ids.setdefault(v, len(node_ids))
+            if not directed and b < a:
+                a, b = b, a
+            key = (a << 32) | b
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(seen) > max_edges:
+                break
+            f.write(f"{a} {b} 1\n")
+    if len(seen) > max_edges:
+        partial.unlink()
+        return None
+    partial.replace(path)
+    return len(node_ids), len(seen)
 
 
-# def discover_binaries() -> list[tuple[str, Path]]:
-    binaries = []
-    for exe_path in sorted(BIN_DIR.glob("infomap_v*.exe")):
-        match = re.match(r"infomap_v(.+)\.exe", exe_path.name)
-        version = match.group(1) if match else exe_path.stem
-        binaries.append((version, exe_path))
-    return binaries
+def density(nodes: int, edges: int, directed: bool) -> float:
+    pairs = nodes * (nodes - 1)
+    if pairs == 0:
+        return 0.0
+    return (edges if directed else 2 * edges) / pairs
+
+
+def prepare_network(source_name: str, module, dataset, input_root: Path, limits) -> DatasetInfo | None:
+    """Return the network's link-list, converting it on first use only.
+
+    The link-list and a small JSON record of its size live under
+    *input_root* and are reused by later runs. A network found too large is
+    recorded too, so later runs with the same or a lower edge limit skip it
+    without downloading or streaming it again.
+    """
+    tag = f"[{source_name}/{dataset.name}]"
+    out_dir = input_root / source_name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    network_path = out_dir / f"{sanitize(dataset.name)}.net"
+    meta_path = network_path.with_suffix(".json")
+
+    meta = None
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if meta["status"] == "too_big" and meta["max_edges"] >= limits.max_edges:
+            log(f"{tag} skipped, known to exceed {meta['max_edges']} edges")
+            return None
+        if meta["status"] != "ok" or not network_path.exists():
+            meta = None
+
+    if meta is None:
+        handle = module.load(dataset.name)
+        directed = bool(handle.dataset.directed)
+        counts = stream_link_list(handle, network_path, directed, limits.max_edges)
+        if counts is None:
+            meta = {"status": "too_big", "max_edges": limits.max_edges}
+        else:
+            nodes, edges = counts
+            meta = {"status": "ok", "directed": directed, "nodes": nodes, "edges": edges}
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        if counts is None:
+            log(f"{tag} skipped, more than {limits.max_edges} edges")
+            return None
+
+    nodes, edges = meta["nodes"], meta["edges"]
+    if not (limits.min_nodes <= nodes <= limits.max_nodes) or edges > limits.max_edges:
+        log(f"{tag} skipped, out of size budget (nodes={nodes}, edges={edges})")
+        return None
+
+    return DatasetInfo(
+        source=source_name,
+        name=dataset.name,
+        network_path=network_path,
+        directed=meta["directed"],
+        nodes=nodes,
+        edges=edges,
+        density=density(nodes, edges, meta["directed"]),
+    )
+
+
+def memory_budget_bytes() -> int | None:
+    """RAM this job may still use, or None when psutil is unavailable.
+
+    psutil only sees the whole node's free memory, so under SLURM the job's
+    own allocation is applied on top of it.
+    """
+    if psutil is None:
+        return None
+    budget = psutil.virtual_memory().available
+    if "SLURM_MEM_PER_NODE" in os.environ:
+        job_mb = int(os.environ["SLURM_MEM_PER_NODE"])
+    elif "SLURM_MEM_PER_CPU" in os.environ:
+        job_mb = int(os.environ["SLURM_MEM_PER_CPU"]) * int(os.environ.get("SLURM_CPUS_ON_NODE", "1"))
+    else:
+        return budget
+    own_rss = psutil.Process().memory_info().rss
+    return min(budget, job_mb * 1024 * 1024 - own_rss)
+
+
+def estimated_infomap_bytes(dataset: DatasetInfo) -> int:
+    return INFOMAP_BYTES_PER_NODE * dataset.nodes + INFOMAP_BYTES_PER_EDGE * dataset.edges
+
+
 def discover_binaries() -> list[tuple[str, Path]]:
+    """Linux Infomap builds in bin/, named infomap_v<version>."""
     binaries = []
-    # Kiterjesztés nélküli, infomap_v-vel kezdődő binárisok keresése
     for exe_path in sorted(BIN_DIR.glob("infomap_v*")):
-        if exe_path.suffix == ".exe":
+        if exe_path.suffix == ".exe" or not exe_path.is_file() or not os.access(exe_path, os.X_OK):
             continue
-        match = re.match(r"infomap_v(.+)", exe_path.name)
-        version = match.group(1) if match else exe_path.stem
+        version = exe_path.name.removeprefix("infomap_v")
         binaries.append((version, exe_path))
     return binaries
 
@@ -315,9 +329,11 @@ def parse_tree_header(tree_path: Path) -> tuple[float, int]:
     return float(codelength_match.group(1)), int(modules_match.group(1))
 
 
-def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path) -> TrialOutcome:
+def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path, timeout_s: float) -> TrialOutcome:
     args = [
         str(binary_path),
+        # Bare file name, run from the file's folder: Infomap derives its
+        # output file name from the input argument as given.
         dataset.network_path.name,
         str(out_dir),
         "--silent",
@@ -327,46 +343,49 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path)
     if dataset.directed:
         args.append("--directed")
 
-    env = os.environ.copy()
-    if MSYS2_UCRT64_BIN.is_dir():
-        env["PATH"] = f"{MSYS2_UCRT64_BIN}{os.pathsep}{env.get('PATH', '')}"
-
+    # stderr goes to a file rather than a pipe: an unread pipe that fills up
+    # would block Infomap forever.
+    stderr_path = out_dir / "stderr.txt"
+    cwd = dataset.network_path.parent
     start = time.perf_counter()
+    timed_out = False
     try:
-        if psutil is not None:
-            proc = psutil.Popen(
-                args,
-                cwd=dataset.network_path.parent,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            peak_rss = 0
-            while proc.poll() is None:
+        with open(stderr_path, "w", encoding="utf-8") as stderr_file:
+            if psutil is not None:
+                proc = psutil.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+                peak_rss = 0
+                while proc.poll() is None:
+                    if time.perf_counter() - start > timeout_s:
+                        proc.kill()
+                        proc.wait()
+                        timed_out = True
+                        break
+                    try:
+                        peak_rss = max(peak_rss, proc.memory_info().rss)
+                    except psutil.NoSuchProcess:
+                        break
+                    time.sleep(0.02)
+                # wait() rather than .returncode: the loop can also end on
+                # NoSuchProcess, before the exit status has been collected.
+                returncode = proc.wait()
+                peak_rss_mb = peak_rss / (1024 * 1024)
+            else:
                 try:
-                    peak_rss = max(peak_rss, proc.memory_info().rss)
-                except psutil.NoSuchProcess:
-                    break
-                time.sleep(0.02)
-            _, stderr = proc.communicate()
-            returncode = proc.returncode
-            peak_rss_mb = peak_rss / (1024 * 1024)
-        else:
-            result = subprocess.run(
-                args,
-                cwd=dataset.network_path.parent,
-                env=env,
-                capture_output=True,
-                text=True,
-            )
-            stderr, returncode = result.stderr, result.returncode
-            peak_rss_mb = None
+                    result = subprocess.run(
+                        args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file, timeout=timeout_s
+                    )
+                    returncode = result.returncode
+                except subprocess.TimeoutExpired:
+                    timed_out, returncode = True, None
+                peak_rss_mb = None
     except OSError as exc:
         return TrialOutcome(error=f"failed to launch: {exc}")
     runtime_s = time.perf_counter() - start
 
+    if timed_out:
+        return TrialOutcome(runtime_s=runtime_s, error=f"timeout after {timeout_s:.0f}s")
     if returncode != 0:
+        stderr = stderr_path.read_text(encoding="utf-8", errors="ignore")
         return TrialOutcome(runtime_s=runtime_s, error=f"exit {returncode}: {stderr.strip()[:300]}")
 
     tree_path = out_dir / f"{dataset.network_path.stem}.tree"
@@ -380,15 +399,25 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path)
     return TrialOutcome(codelength=codelength, runtime_s=runtime_s, peak_rss_mb=peak_rss_mb)
 
 
-def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, work_dir: Path) -> dict:
+def trial_seed(dataset: DatasetInfo, version: str, trial: int) -> int:
+    # zlib.crc32 rather than hash(): Python randomizes string hashes per
+    # process, which would give different seeds on every run.
+    key = f"{dataset.source}/{dataset.name}/{version}".encode()
+    return 1000 * (trial + 1) + zlib.crc32(key) % 1000
+
+
+def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num_trials: int, timeout_s: float) -> dict:
     codelengths, runtimes, peak_rss = [], [], []
     errors = []
-    for trial in range(NUM_TRIALS):
-        seed = 1000 * (trial + 1) + hash((dataset.source, dataset.name, version)) % 1000
-        with tempfile.TemporaryDirectory(dir=work_dir) as trial_out:
-            outcome = run_trial(binary_path, dataset, seed, Path(trial_out))
+    for trial in range(num_trials):
+        seed = trial_seed(dataset, version, trial)
+        # TemporaryDirectory honours $TMPDIR, i.e. node-local scratch on most clusters.
+        with tempfile.TemporaryDirectory(prefix="infomap_trial_") as trial_out:
+            outcome = run_trial(binary_path, dataset, seed, Path(trial_out), timeout_s)
         if outcome.error:
             errors.append(f"trial {trial + 1}: {outcome.error}")
+            if outcome.error.startswith("timeout"):
+                break  # the remaining trials would time out as well
             continue
         codelengths.append(outcome.codelength)
         runtimes.append(outcome.runtime_s)
@@ -403,7 +432,7 @@ def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, wor
         "density": dataset.density,
         "directed": dataset.directed,
         "infomap_version": version,
-        "trials_requested": NUM_TRIALS,
+        "trials_requested": num_trials,
         "trials_succeeded": len(codelengths),
         "min_codelength": min(codelengths) if codelengths else "",
         "avg_codelength": statistics.mean(codelengths) if codelengths else "",
@@ -414,60 +443,149 @@ def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, wor
     }
 
 
+def completed_rows(output_csv: Path) -> set[tuple[str, str, str]]:
+    """(source, dataset, version) triples already present in the output CSV."""
+    if not output_csv.exists():
+        return set()
+    with open(output_csv, newline="", encoding="utf-8") as f:
+        return {(row["source"], row["dataset"], row["infomap_version"]) for row in csv.DictReader(f)}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--source",
+        action="append",
+        choices=sorted(SOURCES),
+        help="only run this source (repeatable; default: all)",
+    )
+    parser.add_argument("--min-nodes", type=int, default=MIN_NODES)
+    parser.add_argument("--max-nodes", type=int, default=MAX_NODES)
+    parser.add_argument("--max-edges", type=int, default=MAX_EDGES)
+    parser.add_argument("--trials", type=int, default=NUM_TRIALS)
+    parser.add_argument("--timeout", type=float, default=INFOMAP_TIMEOUT_S, help="seconds per Infomap run")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_CSV)
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=None,
+        help=f"persistent storage for downloads and link-lists (default: $BENCHMARK_DATA_ROOT or {DEFAULT_DATA_ROOT})",
+    )
+    parser.add_argument("--no-resume", action="store_true", help="overwrite --output instead of skipping finished rows")
+    parser.add_argument("--dry-run", action="store_true", help="list the networks that would run; download nothing")
+    return parser.parse_args()
+
+
+def resolve_data_root(args: argparse.Namespace) -> Path:
+    if args.data_root is not None:
+        return args.data_root
+    if "BENCHMARK_DATA_ROOT" in os.environ:
+        return Path(os.environ["BENCHMARK_DATA_ROOT"])
+    if not DEFAULT_DATA_ROOT.parent.is_dir():
+        sys.exit(f"{DEFAULT_DATA_ROOT.parent} does not exist here; pass --data-root")
+    return DEFAULT_DATA_ROOT
+
+
 def main() -> None:
+    # Cluster logs are redirected to files, where Python would otherwise
+    # buffer stdout and lose the tail of the log if the job is killed.
+    sys.stdout.reconfigure(line_buffering=True)
+    args = parse_args()
+    source_names = args.source or list(SOURCES)
+
+    data_root = resolve_data_root(args)
+    data_root.mkdir(parents=True, exist_ok=True)
+    if "NETWORKS_CACHE_DIR" not in os.environ:
+        networks.set_cache_dir(data_root / "cache")
+    input_root = data_root / "infomap_input"
+    print(f"Download cache: {networks.cache_dir()}")
+    print(f"Link-lists:     {input_root}")
+
+    if args.dry_run:
+        total = 0
+        for source_name in source_names:
+            candidates = select_candidates(source_name, SOURCES[source_name], args)
+            print(f"\n=== {source_name}: {len(candidates)} networks ===")
+            for dataset in candidates:
+                nodes = getattr(dataset, "nodes", None)
+                edges = getattr(dataset, "edges", None)
+                print(f"  {dataset.name}: nodes={nodes}, edges={edges}")
+            total += len(candidates)
+        print(f"\n{total} networks would run.")
+        return
+
     binaries = discover_binaries()
     if not binaries:
-        print(f"No infomap_v*.exe binaries found in {BIN_DIR}", file=sys.stderr)
-        sys.exit(1)
+        sys.exit(f"No executable Infomap binaries (infomap_v<version>) found in {BIN_DIR}")
     print(f"Found {len(binaries)} Infomap binaries: {', '.join(v for v, _ in binaries)}")
     if psutil is None:
-        print("psutil not installed; peak RAM will be left blank (runtime is still measured).")
+        print("psutil not installed; peak RAM will be left blank and the memory check is off.")
 
-    rows: list[dict] = []
-    datasets_used = 0
-    with tempfile.TemporaryDirectory(prefix="infomap_benchmark_") as tmp_root:
-        tmp_root_path = Path(tmp_root)
-        for source_name, module in SOURCES.items():
-            if TOTAL_DATASET_BUDGET is not None and datasets_used >= TOTAL_DATASET_BUDGET:
-                break
-            print(f"\n=== {source_name} ===")
-            source_dir = tmp_root_path / source_name
-            source_dir.mkdir()
-            datasets = load_small_datasets(source_name, module, source_dir)
-            for dataset in datasets:
-                if TOTAL_DATASET_BUDGET is not None and datasets_used >= TOTAL_DATASET_BUDGET:
-                    break
-                print(f"  {dataset.name}: {dataset.nodes} nodes, {dataset.edges} edges")
-                for version, binary_path in binaries:
-                    print(f"    running {binary_path.name} x{NUM_TRIALS} trials...")
-                    row = benchmark_dataset(version, binary_path, dataset, source_dir)
+    if args.no_resume and args.output.exists():
+        args.output.unlink()
+    done = completed_rows(args.output)
+    if done:
+        print(f"Resuming: {len(done)} rows already in {args.output}")
+
+    new_file = not args.output.exists() or args.output.stat().st_size == 0
+    with open(args.output, "a", newline="", encoding="utf-8") as out:
+        writer = csv.DictWriter(out, fieldnames=FIELDNAMES)
+        if new_file:
+            writer.writeheader()
+            out.flush()
+
+        for source_name in source_names:
+            module = SOURCES[source_name]
+            candidates = select_candidates(source_name, module, args)
+            print(f"\n=== {source_name}: {len(candidates)} candidate networks ===")
+            for dataset in candidates:
+                pending = [(v, p) for v, p in binaries if (source_name, dataset.name, v) not in done]
+                if not pending:
+                    continue
+
+                try:
+                    info = prepare_network(source_name, module, dataset, input_root, args)
+                except Exception as exc:
+                    log(f"[{source_name}/{dataset.name}] skipped, could not load: {exc!r}")
+                    continue
+                if info is None:
+                    continue
+
+                budget = memory_budget_bytes()
+                needed = estimated_infomap_bytes(info)
+                if budget is not None and needed > budget:
+                    log(
+                        f"[{source_name}/{dataset.name}] skipped, estimated {needed / 2**30:.1f} GB "
+                        f"needed but only {budget / 2**30:.1f} GB available"
+                    )
+                    continue
+
+                print(f"  {info.name}: {info.nodes} nodes, {info.edges} edges")
+                for version, binary_path in pending:
+                    print(f"    running {binary_path.name} x{args.trials} trials...")
+                    try:
+                        row = benchmark_dataset(version, binary_path, info, args.trials, args.timeout)
+                    except Exception as exc:
+                        row = dict.fromkeys(FIELDNAMES, "")
+                        row.update(
+                            source=info.source,
+                            dataset=info.name,
+                            nodes=info.nodes,
+                            edges=info.edges,
+                            density=info.density,
+                            directed=info.directed,
+                            infomap_version=version,
+                            trials_requested=args.trials,
+                            trials_succeeded=0,
+                            errors=f"benchmark crashed: {exc!r}",
+                        )
                     if row["errors"]:
                         print(f"      errors: {row['errors']}")
-                    rows.append(row)
-                datasets_used += 1
+                    writer.writerow(row)
+                    out.flush()
+                    os.fsync(out.fileno())
 
-    fieldnames = [
-        "source",
-        "dataset",
-        "nodes",
-        "edges",
-        "density",
-        "directed",
-        "infomap_version",
-        "trials_requested",
-        "trials_succeeded",
-        "min_codelength",
-        "avg_codelength",
-        "std_codelength",
-        "avg_runtime_s",
-        "avg_peak_ram_mb",
-        "errors",
-    ]
-    with open(OUTPUT_CSV, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"\nWrote {len(rows)} rows to {OUTPUT_CSV}")
+    print(f"\nResults in {args.output}")
 
 
 if __name__ == "__main__":
