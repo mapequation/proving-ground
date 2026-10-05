@@ -1,0 +1,390 @@
+# Infomap benchmark on HPC2N (Kebnekaise): session report
+
+What was changed, which problems came up and how they were solved, and the
+commands to rebuild, test and run the benchmark again.
+
+- Project account: `hpc2n2026-113`
+- Working folder on the cluster: `/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi`
+- Python venv on the cluster: `/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/env`
+
+---
+
+## 1. Summary
+
+| Topic | Before | After |
+|---|---|---|
+| Network selection | 15 per source, total cap of 50; `paths`/`ahorn` never reached | **Every** catalog network within the size limits (~375), smallest first |
+| Unknown-size networks | Downloaded blind (could be e.g. `ogbn-papers100M`, ~1.6 B edges) | Skipped, except an explicit allowlist of known-small ones |
+| Memory | Up to 15 networkx graphs held at once (15–45 GB worst case) | One network at a time, edges **streamed** to file, no networkx graph; reading stops at the edge limit |
+| Storage | Temporary folder, re-downloaded every run | Persistent `Networks/cache` (downloads) and `Networks/infomap_input` (converted link-lists), reused |
+| Crash safety | CSV written only at the very end | Each row appended and flushed immediately; **resume** skips finished rows; **retry** of rows where every trial failed |
+| Infomap runs | No timeout | Timeout per run (default 3600 s) |
+| Seeds | `hash(...)`, which differs on every Python start | `zlib.crc32(...)`, reproducible |
+| Parallelism | One job | One SLURM job per source, CSVs merged afterwards |
+| Binaries | `infomap_v2.15.1` built on the login node, which needs glibc 2.38 and fails on compute nodes with glibc 2.35 | All three built **on a compute node** inside a batch job, needing at most glibc 2.34 |
+
+---
+
+## 2. Files
+
+| File | Purpose |
+|---|---|
+| `run_benchmarks_cluster.py` | The benchmark script (cluster version) |
+| `run_benchmarks.py` | Old local version, unchanged |
+| `submit_benchmark.sh` | SLURM job script; arguments after the script name go to the Python script |
+| `build_infomap.sh` | SLURM job that builds the three Infomap versions on a compute node (section 4) |
+| `bin/infomap_v1.7.1`, `bin/infomap_v2.0.0`, `bin/infomap_v2.15.1` | Linux binaries used by the benchmark (executable, no `.exe`) |
+| `results_<source>.csv` | Results of one source job |
+| `benchmark_results3.csv` | All sources merged |
+| `RES-<jobname>-<jobid>.out/.err` | Job logs (progress / skip reasons and errors) |
+
+Storage layout on `/pfs`:
+
+```
+Networks/
+├── cache/                  downloads (managed by the `networks` package); never deleted
+└── infomap_input/<source>/
+    ├── <name>.net          Infomap link-list: "u v 1" per line, nodes renumbered 0..n-1
+    └── <name>.json         {"status": "ok", "directed": ..., "nodes": ..., "edges": ...}
+                            or {"status": "too_big", "max_edges": ...}
+```
+
+Expected size: roughly 10–30 GB for ~383 networks / 168 M edges.
+
+---
+
+## 3. Script options (`run_benchmarks_cluster.py`)
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--source NAME` | all | Only this source (`snap`, `netzschleuder`, `ogb`, `pyg`, `paths`); repeatable |
+| `--min-nodes` / `--max-nodes` | 10 / 1 000 000 | Node range |
+| `--max-edges` | 5 000 000 | Edge limit; reading stops once passed |
+| `--trials` | 3 | Infomap runs per network and version |
+| `--timeout` | 3600 | Seconds per Infomap run |
+| `--output` | `benchmark_results3.csv` | Result CSV (appended to) |
+| `--data-root` | `/pfs/.../bogi/Networks` | Persistent storage (or env `BENCHMARK_DATA_ROOT`) |
+| `--no-resume` | off | Delete `--output` and start from scratch |
+| `--dry-run` | off | Only list the networks that would run; downloads nothing |
+
+Behaviour worth knowing:
+
+- **Resume:** rows already in `--output` are skipped.
+- **Retry:** rows with `trials_succeeded = 0` (not caused by a timeout) are removed from the CSV on start and run again.
+- **Too-big memory:** a network found to exceed `--max-edges` is recorded in its `.json` and not read again with the same or a lower limit.
+- **Memory check:** before each network the script compares a pessimistic estimate (1000 B per node + 1000 B per edge) against free RAM / the SLURM allocation and skips the network if it would not fit.
+- **`ahorn`** is disabled in `SOURCES` (hypergraphs; the clique projection can be far larger than advertised). It can be re-enabled once a projected-size check is added.
+
+---
+
+## 4. Building the Infomap binaries correctly
+
+**Important:** HPC2N login nodes (`b-an01`) run Ubuntu with glibc **2.39**, while some compute nodes (e.g. `b-cn1701`) have glibc **2.35**. A binary built on the login node may need `GLIBC_2.38` and then fails on those nodes with:
+
+```
+version `GLIBC_2.38' not found (required by .../bin/infomap_v2.15.1)
+```
+
+A binary built on the *older* system runs everywhere. So build **inside a batch job on an old-glibc compute node**. Interactive `srun -p ...` is not allowed: HPC2N accepts jobs only in the default `batch` partition.
+
+### 4.1 Build job (`build_infomap.sh`)
+
+```bash
+cat > build_infomap.sh <<'EOF'
+#!/bin/bash
+#SBATCH -A hpc2n2026-113
+#SBATCH -J build-infomap
+#SBATCH -w b-cn1701                 # a node with the older glibc (2.35)
+#SBATCH -c 4
+#SBATCH -t 00:30:00
+#SBATCH -o build-%j.out
+#SBATCH -e build-%j.out
+
+hostname
+ldd --version | head -1             # glibc of the build node
+ml purge; ml load GCC/12.3.0 OpenMPI/4.1.5 Python/3.11.3
+cd $SLURM_SUBMIT_DIR
+
+# Infomap 1.x / 2.0: plain make
+(cd infomap_v1_7_1 && make clean && make)
+(cd infomap_v2_0_0 && make clean && make)
+# Infomap 2.15: needs the build-native target (plain make only prints help).
+# Do NOT use NATIVE_ARCH=1: non-portable and gives 2.15.1 an unfair optimisation edge.
+(cd infomap_v2_15_1 && make clean && make build-native)
+
+for d in infomap_v1_7_1 infomap_v2_0_0 infomap_v2_15_1; do
+    echo "$d needs: $(objdump -T $d/Infomap | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+done
+EOF
+sbatch build_infomap.sh
+```
+
+- `make` / `make build-native` compile Infomap with the same compiler module as the job script.
+- The `objdump` loop prints the newest glibc version each binary needs.
+
+### 4.2 Check the build and install the binaries
+
+```bash
+head -2 build-*.out; tail -3 build-*.out
+```
+
+Expected: hostname `b-cn1701…`, `ldd … 2.35`, and every binary `needs: GLIBC_2.34` (anything below 2.38).
+
+```bash
+cp infomap_v1_7_1/Infomap  bin/infomap_v1.7.1
+cp infomap_v2_0_0/Infomap  bin/infomap_v2.0.0
+cp infomap_v2_15_1/Infomap bin/infomap_v2.15.1
+chmod +x bin/infomap_v*
+
+# Verify what is actually in bin/ (works from the login node)
+for b in bin/infomap_v*; do echo "$b: $(objdump -T $b | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"; done
+```
+
+Running `--version` on the login node proves nothing (it has the newer glibc). Use the `objdump` check.
+
+---
+
+## 5. One-time environment setup
+
+On a **login node**, with the venv activated (`source .../bogi/env/bin/activate`):
+
+```bash
+# PyTorch Geometric is needed only to load each pyg network the first time.
+pip install torch --index-url https://download.pytorch.org/whl/cpu    # CPU-only, much smaller
+pip install torch_geometric
+python -c "import torch_geometric; print('ok')"                       # a FutureWarning is harmless
+```
+
+Copy the script from your PC to the cluster (PowerShell on Windows):
+
+```powershell
+scp "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\run_benchmarks_cluster.py" bofa0005@kebnekaise.hpc2n.umu.se:/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/
+```
+
+Check on the cluster that the current version arrived:
+
+```bash
+grep -c is_retryable run_benchmarks_cluster.py      # 2 or more = current version
+```
+
+---
+
+## 6. Job script (`submit_benchmark.sh`)
+
+Relevant lines (the full file also contains email settings and an alternative large-memory profile):
+
+```bash
+#!/bin/bash
+#SBATCH -A hpc2n2026-113
+#SBATCH -J InfomapBenchmark                 # overridden with sbatch -J
+#SBATCH --output=RES-%x-%j.out              # %x = job name, %j = job id
+#SBATCH --error=RES-%x-%j.err
+#SBATCH -N 1
+#SBATCH -n 1
+#SBATCH -c 4
+#SBATCH --mem=64G                           # 16G is enough at --max-edges 5000000
+#SBATCH -t 24:00:00
+
+ml purge
+ml load GCC/12.3.0 OpenMPI/4.1.5 Python/3.11.3
+cd $SLURM_SUBMIT_DIR
+source /pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/env/bin/activate
+export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
+
+python run_benchmarks_cluster.py "$@"       # everything after the script name is passed on
+```
+
+Options given to `sbatch` before the script name (e.g. `-t`, `-J`, `-w`) override the `#SBATCH` lines.
+
+---
+
+## 7. Dry run and test run
+
+### 7.1 Dry run: what would run (login node, no downloads)
+
+```bash
+python run_benchmarks_cluster.py --dry-run
+```
+
+Prints the cache paths, the networks per source and the total (~375).
+
+### 7.2 Test job: small, short, on the old-glibc node
+
+```bash
+sbatch -J bench-test -t 00:20:00 -w b-cn1701 submit_benchmark.sh --source netzschleuder --max-edges 1000 --output test.csv
+```
+
+Runs all netzschleuder networks with at most 1000 edges. `-w b-cn1701` makes sure the binaries are tested on the older system.
+
+### 7.3 Checking the test
+
+```bash
+# CSV summary: rows, rows with errors, versions
+python -c "import csv; r=list(csv.DictReader(open('test.csv'))); print(len(r),'rows,', sum(1 for x in r if x['errors']),'with errors, versions:', sorted({x['infomap_version'] for x in r}))"
+
+# glibc problems in the log (must be 0)
+grep -c GLIBC RES-bench-test-*.out
+
+# Everything in the error log except expected skip messages
+grep -v "advertised edges over limit\|advertised nodes out of range\|inconsistent metadata\|no advertised size" RES-bench-test-*.err
+```
+
+A good result is `159 rows, 0 with errors, versions: ['1.7.1', '2.0.0', '2.15.1']` (53 networks × 3) and GLIBC `0`.
+
+Expected, harmless lines in `.err`:
+
+| Line | Meaning |
+|---|---|
+| `The following modules were not unloaded: snicenvironment, systemdefault` | HPC2N system modules, always present |
+| `skipped, more than N edges` | The file is bigger than its catalog entry; streaming stopped at the limit |
+| `InvalidURL ... 'Llao Llao.csv.zip'` | Bug in the `networks` package (space in file name), affects `plant_pol_vazquez` only |
+| `401 UNAUTHORIZED` (e.g. `add_health`) | Access-restricted dataset |
+
+Problems that need action:
+
+| Line | Cause |
+|---|---|
+| `GLIBC_2.38 not found` | Binary built on the login node; rebuild as in section 4 |
+| `ConnectionError`, `URLError`, `timed out` | Compute nodes cannot download |
+| `No executable Infomap binaries` | `bin/` missing builds or `chmod +x` |
+| `error while loading shared libraries` | Module mismatch with the build environment |
+| `Traceback (most recent call last)` | Script crash |
+
+---
+
+## 8. Main run: one job per source in parallel
+
+### 8.1 Clean start
+
+```bash
+mkdir -p archive
+mv test.csv RES-bench-test-*.out RES-bench-test-*.err archive/ 2>/dev/null
+mv results_*.csv RES-bench-*.out RES-bench-*.err archive/ 2>/dev/null
+ls results_*.csv RES-bench-* 2>/dev/null       # should print nothing
+```
+
+### 8.2 Submit
+
+```bash
+for s in snap netzschleuder ogb pyg paths; do
+    sbatch -J bench-$s submit_benchmark.sh --source $s --output results_$s.csv
+done
+```
+
+Each source writes its **own** CSV. Never let several jobs append to the same file.
+
+### 8.3 Monitor
+
+```bash
+squeue -u $USER                          # running / pending jobs
+wc -l results_*.csv                      # rows written so far
+tail -f RES-bench-netzschleuder-*.out    # live progress (Ctrl+C to stop)
+grep -c GLIBC RES-bench-*.out            # must be 0 everywhere
+sacct -j <jobid> --format=JobID,JobName,NodeList,State,Elapsed,MaxRSS   # node and stats of a job
+scancel <jobid>                          # cancel one job;  scancel -u $USER  cancels all
+```
+
+Rough durations: `paths` and `ogb` take minutes, `netzschleuder` (~220 networks) the longest, possibly more than one 24 h run.
+
+### 8.4 Resume / retry
+
+If a job is killed (time limit, failure email), submit **the same line** again:
+
+```bash
+sbatch -J bench-netzschleuder submit_benchmark.sh --source netzschleuder --output results_netzschleuder.csv
+```
+
+Finished rows are skipped; rows where every trial failed are retried. The log then says `Resuming: N rows already in ...` and possibly `Retrying N rows in which every trial failed`.
+
+### 8.5 Merge
+
+```bash
+head -1 results_snap.csv > benchmark_results3.csv
+for f in results_*.csv; do tail -n +2 "$f" >> benchmark_results3.csv; done
+
+python -c "import csv; r=list(csv.DictReader(open('benchmark_results3.csv'))); print(len(r),'rows,', len({(x['source'],x['dataset']) for x in r}),'networks,', sum(1 for x in r if x['errors']),'with errors')"
+```
+
+The first two lines keep a single header and append all rows. The last line prints a short summary.
+
+---
+
+## 9. Problems found in this session and their fixes
+
+| Problem | Cause | Fix |
+|---|---|---|
+| Old cluster script would download multi-GB graphs | The "no advertised size" check had been commented out | Skip unknown sizes; allowlist for known-small ones |
+| Old "commented-out" functions still active | Only the `def` lines were commented; bodies attached to the previous function | Removed |
+| `paths`/`ahorn` never ran | 6 sources × 15 > total cap of 50 | Caps removed |
+| Non-reproducible seeds | Python randomises `hash()` of strings per process | `zlib.crc32` |
+| Infomap could not open its input on Windows tests | Infomap derives the output name from the input argument | Run Infomap in the file's folder with the bare file name |
+| `exit None` for finished runs | Exit code read before it was collected | `proc.wait()` |
+| `paths/wikispeedia`: `TarFile.extractall() got an unexpected keyword argument 'filter'` | `networks` package needs Python ≥ 3.11.4; cluster module is 3.11.3 | Converted locally and copied `wikispeedia.net/.json` into `Networks/infomap_input/paths/` (no re-download needed) |
+| All 2.15.1 runs failed with `GLIBC_2.38 not found` | Built on the login node (glibc 2.39); `b-cn1701` has 2.35 | Rebuilt in a batch job on `b-cn1701` (section 4) |
+| `srun -p cpu_zen4 ...` rejected | HPC2N allows only the `batch` partition | Build as a batch job with `-w <node>` |
+| Failed rows blocked reruns | Resume treated any existing row as done | Retry rows with 0 successful trials (except timeouts) |
+
+### Copying a locally converted network to the cluster (workaround for `paths`)
+
+Converted on a PC with Python ≥ 3.11.4, then (PowerShell):
+
+```powershell
+scp "<local folder>\infomap_input\paths\wikispeedia.*" bofa0005@kebnekaise.hpc2n.umu.se:/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/Networks/infomap_input/paths/
+```
+
+The script finds `.net` + `.json` and skips download and conversion. This is needed again only if `Networks/infomap_input` is emptied, or not at all once the cluster venv uses Python ≥ 3.11.4.
+
+---
+
+## 10. Notes for the analysis
+
+- **Runtime noise:** several jobs can share a node (all four ran on `b-cn1701`). Each has its own cores, but memory bandwidth and cache are shared. All three versions of a network run in the same job, so version comparisons are fair; absolute runtimes may be slightly inflated.
+- **Seeds changed** compared with earlier runs (`hash` → `crc32`), so codelengths will not match older CSVs exactly.
+- **Node labels** are no longer cast to integers before deduplication (`"01"` and `"1"` would be two nodes). This is very rare.
+- **Edge weights** are always 1. The old `to_networkx()` path also ignored weight columns.
+- **Skipped networks** and their reasons are only in `RES-bench-*.err`. To list them:
+  ```bash
+  grep -h "skipped" RES-bench-*.err | sort | uniq
+  ```
+- **Memory:** after these changes Python needs well under 1 GB and Infomap ~1–3 GB at 5 M edges, so `--mem=16G` suffices. Raise it together with `--max-edges`.
+
+---
+
+## 11. Possible next steps and open repairs
+
+Not done yet; collected here so they are not forgotten.
+
+### 11.1 Missing networks
+
+| Issue | Effect | Possible repair |
+|---|---|---|
+| **SNAP archive datasets cannot be loaded** (`ValueError: ... is an archive. Call .extract() and open a member.`) | 10 of 66 SNAP candidates skipped: `congress-Twitter`, `feather-lastfm-social`, `feather-deezer-social`, `wikispeedia`, `musae-github`, `musae-wiki`, `musae-twitch`, `act-mooc`, `gemsec-Deezer`, `gemsec-Facebook` | Unpack the archive (`handle.extract()`) and stream its `*edges*` files; one archive can contain several networks (gemsec-Facebook: 8, musae-twitch: 6, gemsec-Deezer: 3), each run as `<dataset>/<member>`. Skip the ones already covered elsewhere (see below). After implementing, resubmit `snap` with the same command; resume runs only the new networks. |
+| Of those, already covered by other sources | No real loss | `wikispeedia` → `paths`; `feather-lastfm-social` → `pyg/LastFMAsia`; `feather-deezer-social` → `pyg/DeezerEurope`; `gemsec-Deezer` → `pyg/GemsecDeezer/*`; musae-* mostly in pyg |
+| Of those, really missing | ~9 networks | `gemsec-Facebook` (8 sub-networks), `congress-Twitter`. `act-mooc` is a temporal user–activity log, probably not worth adding. |
+| **`ahorn` disabled** | Its 72 hypergraph networks are not benchmarked | Re-enable in `SOURCES` after adding a check on the projected (clique) network size before building it, or use the star projection, which grows linearly |
+| **Unknown-size networks skipped** (30 outside the allowlist) | E.g. some SNAP `web-*`, Reddit, ogb `ogbl-*` | Check sizes manually (docs pages) and add the small ones to `UNKNOWN_SIZE_ALLOWLIST` |
+| `netzschleuder/plant_pol_vazquez`: `InvalidURL` (space in file name) | 1 network | Bug in the `networks` package; report it to the authors (the URL needs encoding) |
+| Access-restricted datasets (`401 UNAUTHORIZED`, e.g. `add_health`) | A few netzschleuder networks | Not fixable without access rights; mention in the methods section |
+| Header lines read as edges | A column-name line like `node_1,node_2` (not starting with `#`/`%`) becomes one fake edge + two fake nodes | Skip a first row whose fields are non-numeric when the following rows are numeric. Needed for the SNAP archive repair, and protects other sources too. |
+
+### 11.2 Environment
+
+| Issue | Possible repair |
+|---|---|
+| Cluster Python module 3.11.3 is too old for `tarfile.extractall(filter=...)` (`paths` source) | Build the venv on a newer module (Python ≥ 3.11.4, e.g. 3.12) and reinstall packages; afterwards the `wikispeedia` copy workaround is no longer needed. Also worth reporting to the `networks` authors: the package says `>=3.11` but needs `>=3.11.4`. |
+| Binaries depend on the build node's glibc | Always build with `build_infomap.sh` on an old-glibc node and check with `objdump` (section 4) |
+
+### 11.3 Benchmark improvements
+
+- **List of skipped networks as a CSV** (`skipped_networks.csv` with source, name, reason) instead of only log lines, for reporting in the thesis.
+- **Tighten the memory estimate** (`INFOMAP_BYTES_PER_NODE/EDGE`) using the measured `avg_peak_ram_mb`; local measurement on `com-DBLP` gave ~750 B/edge for v1.7.1 and ~320 B/edge for v2.15.1.
+- **Larger networks:** raise `--max-edges` (e.g. 10–20 M) together with `--mem` and `--timeout`, once runtimes of the current run are known.
+- **Clean runtime measurements:** rerun a subset with `--exclusive` (whole node) to check how much node sharing affected `avg_runtime_s`.
+- **More trials** (`--trials 5` or 10) for better `std_codelength` statistics on a subset of networks.
+- **Same compiler optimisation for all versions:** 1.7.1 / 2.0.0 are built with `-O4 -fopenmp`, 2.15.1 with its `build-native` release flags; check that the flags are comparable before drawing runtime conclusions.
+- **Early observation to verify:** on `com-DBLP` (Windows builds), 2.15.1 was ~2.5× slower but used ~2.5× less memory than 1.7.1 / 2.0.0.
+
+### 11.4 Analysis
+
+- Analysis script / notebook on `benchmark_results3.csv`: codelength comparison between versions per network, `std_codelength` (stability), runtime and peak RAM vs. nodes / edges, grouping by source, directedness and density.
+- Commit `benchmark_results3.csv` and `skipped_networks.txt` to git (the `/pfs/.../nobackup` folder is not backed up).
