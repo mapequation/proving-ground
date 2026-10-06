@@ -1,7 +1,8 @@
 # Infomap benchmark on HPC2N (Kebnekaise): session report
 
-What was changed, which problems came up and how they were solved, and the
-commands to rebuild, test and run the benchmark again.
+What was changed, which problems came up and how they were solved, the
+commands to rebuild, test and run the benchmark again, and how to explore the
+results in the interactive HTML report.
 
 - Project account: `hpc2n2026-113`
 - Working folder on the cluster: `/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi`
@@ -37,6 +38,9 @@ commands to rebuild, test and run the benchmark again.
 | `results_<source>.csv` | Results of one source job |
 | `benchmark_results3.csv` | All sources merged |
 | `RES-<jobname>-<jobid>.out/.err` | Job logs (progress / skip reasons and errors) |
+| `generate_report.py` | Builds the interactive HTML report from a results CSV (section 9) |
+| `benchmark_report.html` | The generated report; open it in a browser |
+| `CLUSTER_BENCHMARK_REPORT.md` | This document |
 
 Storage layout on `/pfs`:
 
@@ -309,7 +313,102 @@ The first two lines keep a single header and append all rows. The last line prin
 
 ---
 
-## 9. Problems found in this session and their fixes
+## 9. Interactive HTML report (`generate_report.py`)
+
+Turns a results CSV into one self-contained HTML page for exploring the results.
+
+### 9.1 Generate it
+
+```bash
+python generate_report.py benchmark_results3.csv benchmark_report.html
+```
+
+- First argument: the CSV (default `benchmark_results.csv`); second: the output page (default `benchmark_report.html`).
+- Run it on your PC after copying the merged CSV from the cluster (section 8.5), then open the HTML in a browser.
+- The page loads Chart.js and its zoom plugin from `cdn.jsdelivr.net`, so it needs internet access when opened.
+- It reads whatever rows the CSV has (any number of networks, sources or versions), so rerun it after every new benchmark.
+
+### 9.2 Page layout (top to bottom)
+
+| Part | What it shows |
+|---|---|
+| **Title + `?`** | Hover the `?` for a short guide (metrics, how to read the charts, controls) |
+| **Summary cards** | *Best codelength*: how often each version found the lowest codelength, plus ties · *Median runtime* / *Median peak RAM* per version, with the median ratio to the reference version · *Incomplete runs* per version |
+| **Per network** | Average codelength, runtime and peak RAM; one x position per network |
+| **Version comparison** | *Codelength difference* (version − reference, bits; below 0 = better) · *Runtime ratio* and *Peak RAM ratio* (version ÷ reference, log axis; below 1× = faster / less memory) |
+| **Scaling with network size** | Runtime and peak RAM against number of edges or nodes (log–log), with a median trend line per version |
+| **Full results table** | Every CSV row; follows the filters and order, highlights the selected network |
+
+Everything (summary, charts, table) follows the current filters.
+
+### 9.3 Visual encoding
+
+| Element | Meaning |
+|---|---|
+| **Colour** | Network source: netzschleuder blue, pyg yellow, snap red, ogb green, paths aqua (ahorn violet, reserved). Fixed per source, also in the panel. |
+| **Marker shape + line dash** | Infomap version: 1.7.1 circle / solid, 2.0.0 triangle / dashed, 2.15.1 square / dotted |
+| **Hollow marker** | Some trials of that run failed (tooltip shows ⚠ with the error) |
+| **× at the bottom** | Every trial of a version failed, so there is no value |
+| **Vertical line + name** | The selected network |
+| **Dashed vertical lines + labels** | Group boundaries when *Group by* is used |
+| **Black (light mode) / white (dark mode) line** | Reference line (0 or 1×) in the comparison charts; median trend line in the scaling charts (legend entry *median trend*, line style = version; hover it for the bin's median and number of networks) |
+
+No five colours stay fully distinguishable for every reader (checked with the palette validator), and in dark mode ogb and paths look alike. They were therefore given to the two smallest sources. The tooltip always names the source, and hovering a source in the panel highlights its points.
+
+### 9.4 Controls
+
+**Left panel**
+
+| Control | Effect |
+|---|---|
+| Source checkboxes, *All* / *None* | Show only some sources. Hover a source to highlight its points. |
+| Find network | Type part of a name, pick a match to select it |
+| Size sliders | Minimum / maximum nodes and edges (log-scaled); *Reset sizes* |
+| Mark incomplete runs | Hollow markers and × (on by default) |
+| Trial spread (codelength) | Error bar ± std and a tick at the best run on the codelength chart (off by default) |
+| Compare against | Reference version for the comparison charts and summary ratios (default: oldest version) |
+| Group by | None / Source / Directed–undirected; networks are ordered inside each group |
+| Order by | CSV order, nodes, edges, density, or any metric of any version; ascending / descending |
+| Scaling: *Size axis* (next to the section title) | Edges or nodes on the x-axis of the scaling charts |
+
+**On each chart**
+
+| Action | Effect |
+|---|---|
+| Hover | Tooltip: network name, size, value of every version (codelength also ± std and best run) |
+| Click a point | Selects the network in every chart and the table |
+| Double-click a point | Selects it and scrolls to its table rows |
+| Esc / *Clear* in the panel | Clears the selection |
+| Drag | Zoom into a rectangle |
+| Ctrl + scroll | Zoom in / out |
+| Shift + drag | Move the zoomed view |
+| `+` / `−` / *Reset* / `?` | Zoom a step / back to full view / short zoom guide |
+| *Log scale* (runtime and RAM charts) | Linear ↔ log y-axis; log is the default |
+| *PNG* | Downloads the chart exactly as shown (zoom and filters included), with its title |
+| Click a version in the legend | Hides / shows that version (in scaling charts: its points and trend line together) |
+| Click *median trend* in the legend (scaling charts) | Hides / shows all trend lines |
+
+### 9.5 Reading the results correctly
+
+- **Tiny networks hit a measurement floor.** Runs that finish within ~20 ms (the RAM polling interval) show ~0.02 s and ~0.05 MB; their RAM is not a real measurement. This produces extreme RAM ratios (up to ~50×) at the small end. Use the edge slider to exclude very small networks (e.g. under 1k edges) when comparing runtime or memory.
+- **Ties in codelength:** values closer than `1e-6` bits count as equal. Many small networks have all versions tied.
+- **Trend lines** in the scaling charts are the median of each half-decade size bin that contains at least 3 networks, drawn through those medians. With few networks per bin they can jump; they are a guide, not a fit.
+- **Trial spread** with 3 trials is a rough estimate. On most networks it is tiny (≈0.001 bits), so codelength differences larger than that between versions are real, not noise.
+- **First observation (old local CSV):** most networks give identical codelengths, but on several, 2.0.0 and 2.15.1 find codelengths 1–3.5 bits lower than 1.7.1. Worth checking on the cluster results.
+
+### 9.6 Where to change things in `generate_report.py`
+
+| What | Where |
+|---|---|
+| Source colours | `SOURCE_COLORS` (light, dark) |
+| Charted metrics and titles | `METRICS` |
+| Version shapes and dashes | `VERSION_STYLES` (page script) |
+| Which charts get a log switch | `LOG_METRICS` (page script) |
+| Tie tolerance for "best codelength" | `TIE_TOLERANCE` (page script) |
+
+---
+
+## 10. Problems found in this session and their fixes
 
 | Problem | Cause | Fix |
 |---|---|---|
@@ -336,7 +435,7 @@ The script finds `.net` + `.json` and skips download and conversion. This is nee
 
 ---
 
-## 10. Notes for the analysis
+## 11. Notes for the analysis
 
 - **Runtime noise:** several jobs can share a node (all four ran on `b-cn1701`). Each has its own cores, but memory bandwidth and cache are shared. All three versions of a network run in the same job, so version comparisons are fair; absolute runtimes may be slightly inflated.
 - **Seeds changed** compared with earlier runs (`hash` → `crc32`), so codelengths will not match older CSVs exactly.
@@ -346,15 +445,16 @@ The script finds `.net` + `.json` and skips download and conversion. This is nee
   ```bash
   grep -h "skipped" RES-bench-*.err | sort | uniq
   ```
+- **Measurement floor for tiny networks:** runs shorter than the 20 ms RAM polling interval report ~0.02 s / ~0.05 MB, which are not real measurements (see section 9.5).
 - **Memory:** after these changes Python needs well under 1 GB and Infomap ~1–3 GB at 5 M edges, so `--mem=16G` suffices. Raise it together with `--max-edges`.
 
 ---
 
-## 11. Possible next steps and open repairs
+## 12. Possible next steps and open repairs
 
 Not done yet; collected here so they are not forgotten.
 
-### 11.1 Missing networks
+### 12.1 Missing networks
 
 | Issue | Effect | Possible repair |
 |---|---|---|
@@ -367,14 +467,14 @@ Not done yet; collected here so they are not forgotten.
 | Access-restricted datasets (`401 UNAUTHORIZED`, e.g. `add_health`) | A few netzschleuder networks | Not fixable without access rights; mention in the methods section |
 | Header lines read as edges | A column-name line like `node_1,node_2` (not starting with `#`/`%`) becomes one fake edge + two fake nodes | Skip a first row whose fields are non-numeric when the following rows are numeric. Needed for the SNAP archive repair, and protects other sources too. |
 
-### 11.2 Environment
+### 12.2 Environment
 
 | Issue | Possible repair |
 |---|---|
 | Cluster Python module 3.11.3 is too old for `tarfile.extractall(filter=...)` (`paths` source) | Build the venv on a newer module (Python ≥ 3.11.4, e.g. 3.12) and reinstall packages; afterwards the `wikispeedia` copy workaround is no longer needed. Also worth reporting to the `networks` authors: the package says `>=3.11` but needs `>=3.11.4`. |
 | Binaries depend on the build node's glibc | Always build with `build_infomap.sh` on an old-glibc node and check with `objdump` (section 4) |
 
-### 11.3 Benchmark improvements
+### 12.3 Benchmark improvements
 
 - **List of skipped networks as a CSV** (`skipped_networks.csv` with source, name, reason) instead of only log lines, for reporting in the thesis.
 - **Tighten the memory estimate** (`INFOMAP_BYTES_PER_NODE/EDGE`) using the measured `avg_peak_ram_mb`; local measurement on `com-DBLP` gave ~750 B/edge for v1.7.1 and ~320 B/edge for v2.15.1.
@@ -384,7 +484,12 @@ Not done yet; collected here so they are not forgotten.
 - **Same compiler optimisation for all versions:** 1.7.1 / 2.0.0 are built with `-O4 -fopenmp`, 2.15.1 with its `build-native` release flags; check that the flags are comparable before drawing runtime conclusions.
 - **Early observation to verify:** on `com-DBLP` (Windows builds), 2.15.1 was ~2.5× slower but used ~2.5× less memory than 1.7.1 / 2.0.0.
 
-### 11.4 Analysis
+### 12.4 Analysis
 
-- Analysis script / notebook on `benchmark_results3.csv`: codelength comparison between versions per network, `std_codelength` (stability), runtime and peak RAM vs. nodes / edges, grouping by source, directedness and density.
+- ~~Analysis on `benchmark_results3.csv`~~: covered by the interactive report (section 9): codelength comparison per network, trial spread, runtime / RAM vs. size, grouping by source and directedness.
+- Look into the networks where 2.0.0 / 2.15.1 find much lower codelengths than 1.7.1 (codelength difference chart): what kind of networks they are, and whether it holds on the cluster results.
+- Decide on a minimum size (e.g. ≥ 1k edges) for runtime / memory conclusions because of the measurement floor, and state it in the thesis.
+- Thesis figures: export the relevant charts with the *PNG* button (light theme) after setting filters and zoom.
+- Report ideas not done yet: table improvements (sortable columns, source colour dots, shortened error column), CSV export of the filtered data.
+- Measure RAM of very short runs more reliably, e.g. with `/usr/bin/time -v` (max resident set size) instead of polling, so tiny networks get real values.
 - Commit `benchmark_results3.csv` and `skipped_networks.txt` to git (the `/pfs/.../nobackup` folder is not backed up).

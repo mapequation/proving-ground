@@ -19,9 +19,9 @@ DEFAULT_CSV = REPO_ROOT / "benchmark_results.csv"
 DEFAULT_OUT = REPO_ROOT / "benchmark_report.html"
 
 METRICS = [
-    ("avg_codelength", "Average codelength (bits, lower is better)"),
-    ("avg_runtime_s", "Average runtime (s, lower is better)"),
-    ("avg_peak_ram_mb", "Average peak RAM (MB, lower is better)"),
+    ("avg_codelength", "Average codelength (bits)"),
+    ("avg_runtime_s", "Average runtime (s)"),
+    ("avg_peak_ram_mb", "Average peak RAM (MB)"),
 ]
 
 # Colour encodes the network *source*; the Infomap version is carried by marker
@@ -83,6 +83,18 @@ def build_chart_data(rows: list[dict]) -> dict:
         }
         return {v: [by_key.get((d, v)) for d in dataset_labels] for v in versions}
 
+    def status_for() -> dict[str, list[dict | None]]:
+        # Trial outcome per (network, version), for marking incomplete runs.
+        by_key = {
+            (f"{r['source']}/{r['dataset']}", r["infomap_version"]): {
+                "ok": int(r.get("trials_succeeded") or 0),
+                "req": int(r.get("trials_requested") or 0),
+                "err": r.get("errors") or "",
+            }
+            for r in rows
+        }
+        return {v: [by_key.get((d, v)) for d in dataset_labels] for v in versions}
+
     return {
         "datasets": dataset_labels,
         "sources": sorted({r["source"] for r in rows}),
@@ -97,6 +109,8 @@ def build_chart_data(rows: list[dict]) -> dict:
         },
         "versions": versions,
         "metrics": {key: series_for(key) for key, _ in METRICS},
+        "spread": {"min": series_for("min_codelength"), "std": series_for("std_codelength")},
+        "status": status_for(),
     }
 
 
@@ -163,16 +177,47 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   }}
   h1 {{ font-size: 1.4rem; margin-bottom: 0.25rem; }}
   .subtitle {{ color: var(--text-secondary); margin-top: 0; }}
-  .intro {{
-    max-width: 75ch;
-    line-height: 1.5;
+  h1 {{ display: flex; align-items: center; gap: 0.6rem; }}
+  .help {{ position: relative; display: inline-flex; }}
+  .help-btn {{
+    width: 1.6rem;
+    height: 1.6rem;
+    padding: 0;
+    border-radius: 50%;
+    font-size: 0.9rem;
+    font-weight: 700;
     color: var(--text-secondary);
-    margin-bottom: 1.5rem;
+    background: var(--surface-2);
   }}
-  .intro p {{ margin: 0 0 0.6rem; }}
-  .intro ul {{ margin: 0 0 0.6rem; padding-left: 1.25rem; }}
-  .intro strong {{ color: var(--text-primary); }}
-  .intro a {{ color: var(--link); }}
+  .help-pop {{
+    display: none;
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    left: 0;
+    z-index: 20;
+    width: min(34rem, calc(100vw - 2rem));
+    padding: 0.9rem 1rem;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+    font-size: 0.86rem;
+    font-weight: 400;
+    line-height: 1.45;
+    color: var(--text-secondary);
+  }}
+  /* Invisible bridge so the panel stays open while the cursor moves onto it. */
+  .help-pop::before {{ content: ""; position: absolute; left: 0; right: 0; top: -0.6rem; height: 0.6rem; }}
+  .help:hover .help-pop, .help:focus-within .help-pop {{ display: block; }}
+  .help-section {{ display: block; }}
+  .help-section + .help-section {{ margin-top: 0.6rem; }}
+  .help-section strong {{ display: block; color: var(--text-primary); margin-bottom: 0.15rem; }}
+  .help-list {{ display: block; }}
+  .help-list > span {{ display: block; padding-left: 0.9rem; text-indent: -0.9rem; }}
+  .help-list > span::before {{ content: "• "; }}
+  .help-pop b {{ color: var(--text-primary); font-weight: 600; }}
+  .help-note {{ color: var(--text-secondary); font-weight: 400; }}
+  .help-pop a {{ color: var(--link); }}
   button, select {{
     font: inherit;
     font-size: 0.9rem;
@@ -192,6 +237,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     align-items: start;
   }}
   .sidebar {{
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
     position: sticky;
     top: 1rem;
     border: 1px solid var(--border);
@@ -221,15 +268,85 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     box-shadow: 0 0 0 2px var(--surface-2);
   }}
   .count {{ color: var(--text-secondary); font-size: 0.8rem; margin-left: auto; }}
+  .count-line {{ color: var(--text-secondary); font-size: 0.8rem; margin: 0.6rem 0 0; }}
+  input[type="search"] {{
+    font: inherit;
+    font-size: 0.9rem;
+    width: 100%;
+    box-sizing: border-box;
+    background: var(--surface-1);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 0.3rem 0.5rem;
+  }}
+  #search-results {{ display: flex; flex-direction: column; margin-top: 0.3rem; }}
+  .search-hit {{
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    text-align: left;
+    border: none;
+    background: none;
+    padding: 0.25rem 0.2rem;
+    font-size: 0.82rem;
+    overflow-wrap: anywhere;
+  }}
+  .search-hit:hover {{ background: var(--surface-1); }}
+  #search-results .empty {{ font-size: 0.8rem; margin: 0.2rem 0; }}
+  #selection {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; margin-top: 0.5rem; font-size: 0.82rem; font-weight: 600; overflow-wrap: anywhere; }}
+  #selection:empty {{ display: none; }}
+  .size-block + .size-block {{ margin-top: 0.7rem; }}
+  .size-head {{ display: flex; justify-content: space-between; font-size: 0.85rem; }}
+  .size-value {{ color: var(--text-secondary); font-variant-numeric: tabular-nums; }}
+  .size-block input[type="range"] {{ width: 100%; margin: 0.2rem 0 0; accent-color: var(--text-secondary); }}
+  #size-filter > button {{ margin-top: 0.6rem; }}
+  .option {{ display: flex; align-items: center; gap: 0.45rem; font-size: 0.9rem; cursor: pointer; }}
+  .option + .option {{ margin-top: 0.4rem; }}
+  .log-switch {{ display: flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; }}
+  tbody tr.selected td {{ background: var(--border); font-weight: 600; }}
   .btn-row {{ display: flex; gap: 0.5rem; margin-top: 0.4rem; }}
   #sort-controls {{ display: flex; flex-direction: column; gap: 0.5rem; }}
-  #sort-key, #group-key {{ width: 100%; }}
+  #sort-key, #group-key, #ref-version {{ width: 100%; }}
 
-  #charts {{
+  .content {{ min-width: 0; }}
+  .chart-grid {{
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 1.5rem;
   }}
+  .section-title {{ font-size: 1.1rem; margin: 2rem 0 0.8rem; }}
+  .section-note {{ font-size: 0.85rem; font-weight: 400; color: var(--text-secondary); margin-left: 0.4rem; }}
+  .section-head {{ display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
+  .section-control {{ display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; color: var(--text-secondary); }}
+
+  .summary {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+    gap: 1rem;
+  }}
+  .sum-card {{
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.8rem 1rem;
+    background: var(--surface-2);
+  }}
+  .sum-card h3 {{ font-size: 0.95rem; margin: 0; }}
+  .sum-sub {{ font-size: 0.78rem; color: var(--text-secondary); margin: 0.15rem 0 0.6rem; }}
+  .sum-row {{
+    display: grid;
+    grid-template-columns: 4.6rem minmax(2rem, 1fr) auto;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+  }}
+  .sum-row + .sum-row {{ margin-top: 0.35rem; }}
+  .sum-name {{ display: flex; align-items: center; gap: 0.3rem; white-space: nowrap; }}
+  .sum-bar {{ height: 0.6rem; background: var(--surface-1); border-radius: 3px; overflow: hidden; }}
+  .sum-bar span {{ display: block; height: 100%; background: var(--text-secondary); border-radius: 3px; }}
+  .sum-value {{ text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }}
+  .sum-value small {{ display: block; font-size: 0.72rem; color: var(--text-secondary); }}
+  .version-icon {{ width: 0.75rem; height: 0.75rem; fill: var(--text-secondary); flex: none; }}
   .chart-box {{
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -238,11 +355,48 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     min-width: 0;
   }}
   .chart-box.wide {{ grid-column: 1 / -1; }}
-  .chart-head {{ display: flex; align-items: center; gap: 0.75rem; margin-bottom: 0.25rem; }}
+  .chart-head {{ display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.5rem; }}
   .chart-head h2 {{ font-size: 1rem; margin: 0; flex: 1; }}
-  .zoom-btns {{ display: flex; gap: 0.3rem; }}
-  .zoom-btns button {{ padding: 0.15rem 0.55rem; background: var(--surface-1); }}
-  .hint {{ color: var(--text-secondary); font-size: 0.78rem; margin: 0 0 0.5rem; }}
+  .zoom-group {{
+    display: inline-flex;
+    align-items: stretch;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-1);
+  }}
+  .zoom-group button {{
+    border: none;
+    border-left: 1px solid var(--border);
+    border-radius: 0;
+    padding: 0.15rem 0.55rem;
+    background: none;
+  }}
+  .zoom-group button:hover {{ background: var(--surface-2); }}
+  .zoom-group > button:first-child {{ border-left: none; border-radius: 6px 0 0 6px; }}
+  .zoom-help {{ position: relative; display: inline-flex; }}
+  .zoom-help-btn {{ font-weight: 700; color: var(--text-secondary); border-radius: 0 6px 6px 0 !important; }}
+  .zoom-pop {{
+    display: none;
+    position: absolute;
+    top: calc(100% + 0.45rem);
+    right: 0;
+    z-index: 20;
+    width: max-content;
+    max-width: calc(100vw - 2rem);
+    padding: 0.7rem 0.85rem;
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    color: var(--text-secondary);
+  }}
+  .zoom-pop::before {{ content: ""; position: absolute; left: 0; right: 0; top: -0.6rem; height: 0.6rem; }}
+  .zoom-help:hover .zoom-pop, .zoom-help:focus-within .zoom-pop {{ display: block; }}
+  .zoom-pop strong {{ display: block; color: var(--text-primary); margin-bottom: 0.35rem; }}
+  .zoom-keys {{ display: grid; grid-template-columns: auto auto; gap: 0.2rem 0.9rem; }}
+  .zoom-keys b {{ color: var(--text-primary); font-weight: 600; white-space: nowrap; }}
   .chart-box .canvas-wrap {{ position: relative; height: 320px; }}
   .chart-box.wide .canvas-wrap {{ height: 360px; }}
 
@@ -261,42 +415,81 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   @media (max-width: 900px) {{
     .layout {{ grid-template-columns: minmax(0, 1fr); }}
     .sidebar {{ position: static; }}
-    #charts {{ grid-template-columns: minmax(0, 1fr); }}
+    .chart-grid {{ grid-template-columns: minmax(0, 1fr); }}
   }}
 </style>
 </head>
 <body>
 <div class="viz-root">
   <button id="theme-toggle">Toggle theme</button>
-  <h1>Infomap Benchmark Report</h1>
+  <h1>
+    Infomap Benchmark Report
+    <span class="help">
+      <button class="help-btn" aria-label="How to read this report" aria-describedby="help-pop">?</button>
+      <span class="help-pop" id="help-pop" role="tooltip">
+        <span class="help-section">
+          <strong>What is compared</strong>
+          Different <a href="https://www.mapequation.org/infomap/" target="_blank" rel="noopener">Infomap</a>
+          releases on the same real-world networks. Every network ran several times per version;
+          the charts show the averages.
+        </span>
+        <span class="help-section">
+          <strong>Metrics <span class="help-note">(lower is better)</span></strong>
+          <span class="help-list">
+            <span><b>Codelength</b> (bits): quality of the community partition.</span>
+            <span><b>Runtime</b> (s): wall-clock time per run.</span>
+            <span><b>Peak RAM</b> (MB): highest memory use during a run.</span>
+          </span>
+        </span>
+        <span class="help-section">
+          <strong>Reading the charts</strong>
+          <span class="help-list">
+            <span>One position per network on the horizontal axis; hover for name and values.</span>
+            <span><b>Colour</b> = source, <b>marker shape</b> = Infomap version.</span>
+            <span>Hollow marker: some trials failed. &times; at the bottom: all trials failed.</span>
+            <span>Runtime and RAM start on a log scale (switch per chart).</span>
+          </span>
+        </span>
+        <span class="help-section">
+          <strong>Exploring</strong>
+          <span class="help-list">
+            <span><b>Panel:</b> filter sources, find a network, limit sizes, group and order.</span>
+            <span><b>Zoom:</b> drag a rectangle, Ctrl + scroll, Shift + drag to pan, <i>Reset</i>.</span>
+            <span><b>Select:</b> click a point (highlighted everywhere), double-click to jump to
+            the table, Esc to clear.</span>
+            <span><b>PNG:</b> downloads the chart as currently shown.</span>
+          </span>
+        </span>
+      </span>
+    </span>
+  </h1>
   <p class="subtitle">{len(rows)} (dataset, version) rows &middot; generated from {csv_name}</p>
-
-  <div class="intro">
-    <p>Welcome! This report compares how different releases of
-    <a href="https://www.mapequation.org/infomap/" target="_blank" rel="noopener">Infomap</a>
-    perform on the same set of real-world networks. Each network was clustered several times with
-    every version, and the results were averaged.</p>
-    <ul>
-      <li><strong>Average codelength</strong> (bits): the quality of the community partition found.
-      Lower means a better compression of random-walk flow, so a better partition.</li>
-      <li><strong>Average runtime</strong> (s): wall-clock time per run.</li>
-      <li><strong>Average peak RAM</strong> (MB): highest memory use during a run.</li>
-    </ul>
-    <p>Each network is one position on the horizontal axis; hover over a point to see its name and
-    all versions' values. <strong>Colour</strong> shows the network source and <strong>marker
-    shape</strong> the Infomap version (see each chart's legend). Use the panel on the left to show
-    only some sources (hover a source to highlight its networks), to group the networks by source
-    or by directed / undirected, and to order them, for example by size or by how one version
-    performed (inside each group when grouped). In each chart, drag a rectangle to zoom in,
-    Ctrl + scroll to zoom, Shift + drag to pan, and <em>Reset</em> to return to the full view.
-    The full numbers are in the table at the bottom.</p>
-  </div>
 
   <div class="layout">
     <aside class="sidebar">
       <div class="panel-section">
         <h3>Source</h3>
         <div id="source-filter"></div>
+        <p id="visible-count" class="count-line"></p>
+      </div>
+      <div class="panel-section">
+        <h3>Find network</h3>
+        <input id="search" type="search" placeholder="Type a name…" autocomplete="off" />
+        <div id="search-results"></div>
+        <div id="selection"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Size</h3>
+        <div id="size-filter"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Show</h3>
+        <label class="option"><input id="mark-incomplete" type="checkbox" checked /> Mark incomplete runs</label>
+        <label class="option"><input id="show-spread" type="checkbox" /> Trial spread (codelength)</label>
+      </div>
+      <div class="panel-section">
+        <h3>Compare against</h3>
+        <select id="ref-version" aria-label="Reference version for the comparison charts"></select>
       </div>
       <div class="panel-section">
         <h3>Group by</h3>
@@ -315,7 +508,23 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
       </div>
     </aside>
 
-    <main id="charts">{f'<p class="empty">No rows in {csv_name} yet.</p>' if not rows else ''}</main>
+    <main class="content">
+      <section id="summary" class="summary" aria-label="Summary"></section>
+
+      <h2 class="section-title">Per network</h2>
+      <div id="charts" class="chart-grid">{f'<p class="empty">No rows in {csv_name} yet.</p>' if not rows else ''}</div>
+
+      <h2 class="section-title">Version comparison <span id="compare-note" class="section-note"></span></h2>
+      <div id="compare-charts" class="chart-grid"></div>
+
+      <div class="section-head">
+        <h2 class="section-title">Scaling with network size</h2>
+        <label class="section-control">Size axis
+          <select id="scale-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
+        </label>
+      </div>
+      <div id="scaling-charts" class="chart-grid"></div>
+    </main>
   </div>
 
   <section class="results">
@@ -342,10 +551,20 @@ const VERSION_STYLES = [
   {{ point: "rect", dash: [2, 3] }},
   {{ point: "rectRot", dash: [10, 3, 2, 3] }},
 ];
+// Metrics that get a linear/log switch (always positive, heavily skewed).
+const LOG_METRICS = new Set(["avg_runtime_s", "avg_peak_ram_mb"]);
+// The metric whose trial spread (std, best run) can be shown.
+const SPREAD_METRIC = "avg_codelength";
+const UNITS = {{ avg_codelength: "bits", avg_runtime_s: "s", avg_peak_ram_mb: "MB" }};
+// Codelengths closer than this count as the same result (ties).
+const TIE_TOLERANCE = 1e-6;
 
 const charts = [];
 const selectedSources = new Set(CHART_DATA.sources || []);
 let highlightedSource = null;
+let selectedNetwork = null;
+const logScale = {{ avg_runtime_s: true, avg_peak_ram_mb: true }};
+const sizeRange = {{}};
 
 function cssVar(name) {{
   return getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim();
@@ -365,7 +584,8 @@ function withAlpha(hex, alpha) {{
   return hex.length === 7 ? hex + a : hex;
 }}
 
-function versionStyle(i) {{
+function versionStyle(version) {{
+  const i = Math.max(0, CHART_DATA.versions.indexOf(version));
   return VERSION_STYLES[i % VERSION_STYLES.length];
 }}
 
@@ -374,10 +594,198 @@ function formatValue(v) {{
   return Math.abs(v) >= 100 ? v.toFixed(0) : Math.abs(v) >= 1 ? v.toFixed(3) : v.toPrecision(3);
 }}
 
+function formatCount(v) {{
+  if (v >= 1e6) return `${{+(v / 1e6).toPrecision(3)}}M`;
+  if (v >= 1e3) return `${{+(v / 1e3).toPrecision(3)}}k`;
+  return `${{Math.round(v)}}`;
+}}
+
+function formatRatio(r) {{
+  return r == null ? "–" : `${{r >= 10 ? r.toFixed(0) : r.toFixed(2)}}×`;
+}}
+
+function formatDiff(d) {{
+  if (d == null) return "–";
+  if (Math.abs(d) < TIE_TOLERANCE) return "±0";
+  return `${{d > 0 ? "+" : "−"}}${{formatValue(Math.abs(d))}}`;
+}}
+
+function median(values) {{
+  const v = values.filter((x) => x != null && !Number.isNaN(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = Math.floor(v.length / 2);
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}}
+
+function checked(id) {{
+  return document.getElementById(id).checked;
+}}
+
+function refVersion() {{
+  return document.getElementById("ref-version").value;
+}}
+
+function value(metric, version, index) {{
+  return CHART_DATA.metrics[metric][version][index];
+}}
+
+// Trial status of one (network, version) row: {{ok, req, err}} or undefined.
+function statusOf(version, index) {{
+  return (CHART_DATA.status[version] || [])[index];
+}}
+
+function isIncomplete(status) {{
+  return status != null && (status.ok < status.req || status.err !== "");
+}}
+
+function allFailed(status) {{
+  return status != null && status.ok === 0;
+}}
+
 function setHighlight(source) {{
   highlightedSource = source;
   charts.forEach((c) => c.update("none"));
 }}
+
+// Small inline marker matching a version's point style, for HTML legends.
+function versionIcon(version) {{
+  const shape = versionStyle(version).point;
+  const body = {{
+    circle: '<circle cx="6" cy="6" r="4.5" />',
+    triangle: '<polygon points="6,1.5 10.8,10.5 1.2,10.5" />',
+    rect: '<rect x="2" y="2" width="8" height="8" />',
+    rectRot: '<polygon points="6,1 11,6 6,11 1,6" />',
+  }}[shape];
+  return `<svg class="version-icon" viewBox="0 0 12 12" aria-hidden="true">${{body}}</svg>`;
+}}
+
+// ---------------------------------------------------------------- selection
+
+function selectNetwork(label) {{
+  selectedNetwork = label;
+  document.querySelectorAll("tbody tr[data-label]").forEach((tr) => {{
+    tr.classList.toggle("selected", tr.dataset.label === label);
+  }});
+  const status = document.getElementById("selection");
+  status.innerHTML = "";
+  if (label) {{
+    const name = document.createElement("span");
+    name.textContent = label;
+    const clear = document.createElement("button");
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => selectNetwork(null));
+    status.append(name, clear);
+  }}
+  charts.forEach((c) => c.update("none"));
+}}
+
+function showInTable(label) {{
+  const row = Array.from(document.querySelectorAll("tbody tr[data-label]")).find((tr) => tr.dataset.label === label);
+  if (!row || row.style.display === "none") return;
+  row.scrollIntoView({{ behavior: "smooth", block: "center" }});
+}}
+
+function renderSearch() {{
+  const input = document.getElementById("search");
+  const list = document.getElementById("search-results");
+  const update = () => {{
+    const query = input.value.trim().toLowerCase();
+    list.innerHTML = "";
+    if (!query) return;
+    const visible = orderedDatasets().map(([label]) => label);
+    const matches = visible.filter((label) => label.toLowerCase().includes(query));
+    for (const label of matches.slice(0, 8)) {{
+      const item = document.createElement("button");
+      item.className = "search-hit";
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      swatch.style.background = sourceColor(sourceOf(label));
+      item.append(swatch, label);
+      item.addEventListener("click", () => {{
+        selectNetwork(label);
+        input.value = "";
+        list.innerHTML = "";
+      }});
+      list.appendChild(item);
+    }}
+    if (!matches.length) list.innerHTML = '<p class="empty">No visible network matches.</p>';
+    else if (matches.length > 8) list.insertAdjacentHTML("beforeend", `<p class="empty">… ${{matches.length - 8}} more</p>`);
+  }};
+  input.addEventListener("input", update);
+  input.addEventListener("keydown", (e) => {{
+    if (e.key === "Enter") list.querySelector(".search-hit")?.click();
+  }});
+}}
+
+document.addEventListener("keydown", (e) => {{
+  if (e.key === "Escape") selectNetwork(null);
+}});
+
+// --------------------------------------------------------------- size filter
+
+// Two log-scaled sliders (min, max) per size measure; slider units are
+// thousandths of the log10 range between the smallest and largest network.
+function renderSizeFilter() {{
+  const box = document.getElementById("size-filter");
+  box.innerHTML = "";
+  for (const [key, title] of [["nodes", "Nodes"], ["edges", "Edges"]]) {{
+    const values = CHART_DATA.datasets.map((l) => CHART_DATA.info[l][key]).filter((v) => v > 0);
+    if (!values.length) continue;
+    const lo = Math.log10(Math.min(...values));
+    const hi = Math.log10(Math.max(...values));
+    const toValue = (pos) => 10 ** (lo + ((hi - lo) * pos) / 1000);
+    sizeRange[key] = [0, Infinity];
+
+    const block = document.createElement("div");
+    block.className = "size-block";
+    block.innerHTML = `
+      <div class="size-head"><span>${{title}}</span><span class="size-value"></span></div>
+      <input type="range" min="0" max="1000" value="0" aria-label="Minimum ${{title.toLowerCase()}}" />
+      <input type="range" min="0" max="1000" value="1000" aria-label="Maximum ${{title.toLowerCase()}}" />`;
+    box.appendChild(block);
+    const [minInput, maxInput] = block.querySelectorAll("input");
+    const label = block.querySelector(".size-value");
+
+    let pending = false;
+    const update = (moved) => {{
+      if (+minInput.value > +maxInput.value) {{
+        if (moved === minInput) maxInput.value = minInput.value;
+        else minInput.value = maxInput.value;
+      }}
+      const atMin = +minInput.value === 0;
+      const atMax = +maxInput.value === 1000;
+      sizeRange[key] = [atMin ? 0 : toValue(+minInput.value), atMax ? Infinity : toValue(+maxInput.value)];
+      label.textContent = `${{formatCount(toValue(+minInput.value))}} – ${{formatCount(toValue(+maxInput.value))}}`;
+      if (!pending) {{
+        pending = true;
+        requestAnimationFrame(() => {{
+          pending = false;
+          applyFilter();
+        }});
+      }}
+    }};
+    minInput.addEventListener("input", () => update(minInput));
+    maxInput.addEventListener("input", () => update(maxInput));
+    label.textContent = `${{formatCount(toValue(0))}} – ${{formatCount(toValue(1000))}}`;
+  }}
+  const reset = document.createElement("button");
+  reset.textContent = "Reset sizes";
+  reset.addEventListener("click", () => {{
+    renderSizeFilter();
+    applyFilter();
+  }});
+  box.appendChild(reset);
+}}
+
+function inSizeRange(label) {{
+  const info = CHART_DATA.info[label];
+  return Object.entries(sizeRange).every(([key, [min, max]]) => {{
+    const v = info[key];
+    return v == null ? min === 0 && max === Infinity : v >= min && v <= max;
+  }});
+}}
+
+// ------------------------------------------------------------------- panels
 
 function renderFilter() {{
   const bar = document.getElementById("source-filter");
@@ -443,6 +851,9 @@ function renderSortControls() {{
   select.innerHTML = options.map(([v, t]) => `<option value="${{v}}">${{t}}</option>`).join("");
   select.addEventListener("change", applyFilter);
   document.getElementById("group-key").addEventListener("change", applyFilter);
+  for (const id of ["mark-incomplete", "show-spread"]) {{
+    document.getElementById(id).addEventListener("change", () => charts.forEach((c) => c.update("none")));
+  }}
   const dirBtn = document.getElementById("sort-dir");
   dirBtn.addEventListener("click", () => {{
     const asc = dirBtn.dataset.dir !== "asc";
@@ -450,6 +861,11 @@ function renderSortControls() {{
     dirBtn.innerHTML = asc ? "Ascending &uarr;" : "Descending &darr;";
     applyFilter();
   }});
+
+  const ref = document.getElementById("ref-version");
+  ref.innerHTML = CHART_DATA.versions.map((v) => `<option value="${{v}}">Infomap ${{v}}</option>`).join("");
+  ref.addEventListener("change", renderCharts);
+  document.getElementById("scale-axis").addEventListener("change", renderCharts);
 }}
 
 function sortValue(label, i) {{
@@ -457,7 +873,7 @@ function sortValue(label, i) {{
   if (key === "csv") return i;
   if (key.startsWith("metric:")) {{
     const [, metric, version] = key.split(":");
-    return CHART_DATA.metrics[metric][version][i];
+    return value(metric, version, i);
   }}
   return CHART_DATA.info[label][key];
 }}
@@ -484,14 +900,14 @@ function groupRank(label) {{
   return order.indexOf(group);
 }}
 
-// [label, original index] pairs for the selected sources, in the chosen order:
-// by group first (if any), then by the sort key. Missing values always sink to
-// the end of their group regardless of direction.
+// [label, original index] pairs for the selected sources and size range, in
+// the chosen order: by group first (if any), then by the sort key. Missing
+// values always sink to the end of their group regardless of direction.
 function orderedDatasets() {{
   const asc = document.getElementById("sort-dir").dataset.dir === "asc";
   return CHART_DATA.datasets
     .map((label, i) => [label, i, sortValue(label, i), groupRank(label)])
-    .filter(([label]) => selectedSources.has(sourceOf(label)))
+    .filter(([label]) => selectedSources.has(sourceOf(label)) && inSizeRange(label))
     .sort((a, b) => {{
       if (a[3] !== b[3]) return a[3] - b[3];
       if (a[2] == null) return b[2] == null ? a[1] - b[1] : 1;
@@ -502,36 +918,291 @@ function orderedDatasets() {{
 }}
 
 function applyFilter() {{
+  const keep = orderedDatasets();
+  const visible = new Set(keep.map(([label]) => label));
   document.querySelectorAll("tbody tr[data-source]").forEach((tr) => {{
-    tr.style.display = selectedSources.has(tr.dataset.source) ? "" : "none";
+    tr.style.display = visible.has(tr.dataset.label) ? "" : "none";
   }});
   const tbody = document.querySelector("tbody");
-  const rank = new Map(orderedDatasets().map(([label], pos) => [label, pos]));
+  const rank = new Map(keep.map(([label], pos) => [label, pos]));
   Array.from(tbody.rows)
     .sort((a, b) => (rank.get(a.dataset.label) ?? Infinity) - (rank.get(b.dataset.label) ?? Infinity))
     .forEach((tr) => tbody.appendChild(tr));
+  document.getElementById("visible-count").textContent = `${{keep.length}} of ${{CHART_DATA.datasets.length}} networks shown`;
   renderCharts();
 }}
 
-function renderCharts() {{
-  const container = document.getElementById("charts");
-  if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
+// ------------------------------------------------------------------ summary
 
-  charts.forEach((c) => c.destroy());
-  charts.length = 0;
-  container.innerHTML = "";
-
-  const keep = orderedDatasets();
+// Cards of horizontal bars, one row per version, for the visible networks.
+function renderSummary(keep) {{
+  const box = document.getElementById("summary");
   if (!keep.length) {{
-    container.innerHTML = '<p class="empty">No sources selected.</p>';
+    box.innerHTML = "";
     return;
   }}
-  const labels = keep.map(([label]) => label);
-  const ink = cssVar("--text-secondary");
-  const surface = cssVar("--surface-2");
-  const border = cssVar("--border");
+  const versions = CHART_DATA.versions;
+  const ref = refVersion();
 
-  // Contiguous runs of one group, marked on every chart by dividers + names.
+  // Best codelength: a version "wins" a network when it alone has the lowest
+  // average codelength; equal lowest values count as a tie.
+  const wins = Object.fromEntries(versions.map((v) => [v, 0]));
+  let ties = 0;
+  let compared = 0;
+  for (const [, i] of keep) {{
+    const vals = versions.map((v) => [v, value("avg_codelength", v, i)]).filter(([, x]) => x != null);
+    if (vals.length < 2) continue;
+    compared++;
+    const best = Math.min(...vals.map(([, x]) => x));
+    const winners = vals.filter(([, x]) => x - best <= TIE_TOLERANCE);
+    if (winners.length === 1) wins[winners[0][0]]++;
+    else ties++;
+  }}
+  const pct = (n) => (compared ? ` (${{Math.round((100 * n) / compared)}}%)` : "");
+  const winRows = versions.map((v) => ({{ version: v, amount: wins[v], text: `${{wins[v]}}${{pct(wins[v])}}` }}));
+  winRows.push({{ version: null, name: "Tie", amount: ties, text: `${{ties}}${{pct(ties)}}` }});
+
+  // Typical runtime / RAM: the median over networks, plus each version's
+  // median ratio to the reference version on the same networks.
+  const typical = (metric, unit) =>
+    versions.map((v) => {{
+      const m = median(keep.map(([, i]) => value(metric, v, i)));
+      const ratio = median(keep.map(([, i]) => {{
+        const a = value(metric, v, i);
+        const b = value(metric, ref, i);
+        return a > 0 && b > 0 ? a / b : null;
+      }}));
+      const vs = v === ref ? "reference" : `${{formatRatio(ratio)}} vs ${{ref}}`;
+      return {{ version: v, amount: m ?? 0, text: `${{formatValue(m)}} ${{unit}}`, note: vs }};
+    }});
+
+  const incompleteRows = versions.map((v) => {{
+    let some = 0;
+    let all = 0;
+    for (const [, i] of keep) {{
+      const s = statusOf(v, i);
+      if (allFailed(s)) all++;
+      else if (isIncomplete(s)) some++;
+    }}
+    return {{ version: v, amount: some + all, text: `${{some + all}}`, note: all ? `${{all}} with no result` : "" }};
+  }});
+
+  const card = (title, sub, rows) => {{
+    const max = Math.max(...rows.map((r) => r.amount), 0);
+    const body = rows
+      .map((r) => `
+        <div class="sum-row">
+          <span class="sum-name">${{r.version ? versionIcon(r.version) + r.version : r.name}}</span>
+          <span class="sum-bar"><span style="width:${{max ? (100 * r.amount) / max : 0}}%"></span></span>
+          <span class="sum-value">${{r.text}}${{r.note ? `<small>${{r.note}}</small>` : ""}}</span>
+        </div>`)
+      .join("");
+    return `<div class="sum-card"><h3>${{title}}</h3><p class="sum-sub">${{sub}}</p>${{body}}</div>`;
+  }};
+
+  box.innerHTML =
+    card("Best codelength", `networks where a version found the lowest value · ${{compared}} compared`, winRows) +
+    card("Median runtime", `over ${{keep.length}} networks`, typical("avg_runtime_s", "s")) +
+    card("Median peak RAM", `over ${{keep.length}} networks`, typical("avg_peak_ram_mb", "MB")) +
+    card("Incomplete runs", "networks with failed trials", incompleteRows);
+}}
+
+// ------------------------------------------------------------------- charts
+
+// Log-axis ticks: only 1, 2 and 5 times a power of ten, written plainly.
+function logTick(v) {{
+  const mantissa = v / 10 ** Math.floor(Math.log10(v));
+  if (![1, 2, 5].some((m) => Math.abs(mantissa - m) < 1e-6)) return "";
+  return v >= 1000 ? formatCount(v) : `${{+v.toPrecision(3)}}`;
+}}
+
+// Saves the chart as shown (zoom and filters included) on the page
+// background, with its title drawn above it.
+function exportPng(chart, title) {{
+  const ratio = chart.currentDevicePixelRatio || window.devicePixelRatio || 1;
+  const pad = Math.round(40 * ratio);
+  const out = document.createElement("canvas");
+  out.width = chart.canvas.width;
+  out.height = chart.canvas.height + pad;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = cssVar("--surface-2");
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.fillStyle = cssVar("--text-primary");
+  ctx.font = `600 ${{Math.round(16 * ratio)}}px system-ui, sans-serif`;
+  ctx.textBaseline = "middle";
+  ctx.fillText(title, Math.round(12 * ratio), pad / 2);
+  ctx.drawImage(chart.canvas, 0, pad);
+  const link = document.createElement("a");
+  link.download = `${{title.split(" (")[0].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}}.png`;
+  link.href = out.toDataURL("image/png");
+  link.click();
+}}
+
+function palette() {{
+  return {{
+    ink: cssVar("--text-secondary"),
+    primary: cssVar("--text-primary"),
+    surface: cssVar("--surface-2"),
+    border: cssVar("--border"),
+  }};
+}}
+
+// Header (title, optional log switch, zoom group, PNG) + canvas for a chart.
+function chartFrame(box, title, logSwitch) {{
+  box.innerHTML = `
+    <div class="chart-head">
+      <h2>${{title}}</h2>
+      ${{logSwitch == null ? "" : `<label class="log-switch"><input type="checkbox" ${{logSwitch ? "checked" : ""}} /> Log scale</label>`}}
+      <div class="zoom-group" role="group" aria-label="Zoom">
+        <button data-zoom="in" title="Zoom in">+</button>
+        <button data-zoom="out" title="Zoom out">&minus;</button>
+        <button data-zoom="reset" title="Back to the full view">Reset</button>
+        <span class="zoom-help">
+          <button class="zoom-help-btn" aria-label="How to zoom">?</button>
+          <span class="zoom-pop" role="tooltip">
+            <strong>Zooming</strong>
+            <span class="zoom-keys">
+              <b>Drag</b><span>zoom into a rectangle</span>
+              <b>Ctrl + scroll</b><span>zoom in / out</span>
+              <b>Shift + drag</b><span>move the zoomed view</span>
+              <b>+ / &minus;</b><span>zoom in / out a step</span>
+              <b>Reset</b><span>back to the full view</span>
+            </span>
+          </span>
+        </span>
+      </div>
+      <button data-export title="Download this chart as PNG">PNG</button>
+    </div>
+    <div class="canvas-wrap"><canvas></canvas></div>`;
+  return box.querySelector("canvas");
+}}
+
+// Point colours/sizes shared by every chart. `info(ctx)` returns
+// {{label, incomplete}} for the point being drawn.
+function pointStyling(info) {{
+  const {{ primary, surface }} = palette();
+  const faded = (source) => highlightedSource && source !== highlightedSource;
+  const state = (ctx) => {{
+    const p = info(ctx) || {{ label: "" }};
+    const source = sourceOf(p.label || "");
+    return {{ ...p, source, selected: p.label === selectedNetwork, incomplete: checked("mark-incomplete") && p.incomplete }};
+  }};
+  return {{
+    pointRadius: (ctx) => (state(ctx).selected ? 7 : 4),
+    pointHoverRadius: 7,
+    pointBackgroundColor: (ctx) => {{
+      const p = state(ctx);
+      if (p.incomplete) return surface;  // hollow marker = some trials failed
+      const color = sourceColor(p.source);
+      return faded(p.source) ? withAlpha(color, 0.25) : color;
+    }},
+    pointBorderColor: (ctx) => {{
+      const p = state(ctx);
+      if (p.selected) return primary;
+      if (p.incomplete) return faded(p.source) ? withAlpha(sourceColor(p.source), 0.25) : sourceColor(p.source);
+      return surface;
+    }},
+    pointBorderWidth: (ctx) => {{
+      const p = state(ctx);
+      return p.selected ? 2.5 : p.incomplete ? 2 : 1;
+    }},
+    pointHoverBorderColor: primary,
+  }};
+}}
+
+function zoomOptions() {{
+  const {{ ink }} = palette();
+  return {{
+    limits: {{ x: {{ min: "original", max: "original" }}, y: {{ min: "original", max: "original" }} }},
+    zoom: {{
+      mode: "xy",
+      drag: {{ enabled: true, backgroundColor: withAlpha(ink, 0.12), borderColor: ink, borderWidth: 1 }},
+      wheel: {{ enabled: true, modifierKey: "ctrl" }},
+    }},
+    pan: {{ enabled: true, mode: "xy", modifierKey: "shift" }},
+  }};
+}}
+
+function versionLegend(filter = () => true) {{
+  const {{ ink, primary }} = palette();
+  return {{
+    display: true,
+    position: "top",
+    title: {{ display: true, text: "Infomap version", font: {{ weight: "bold" }}, color: primary }},
+    labels: {{
+      usePointStyle: true,
+      color: primary,
+      filter: (item, data) => filter(data.datasets[item.datasetIndex]),
+      generateLabels: (c) =>
+        c.data.datasets.map((ds, i) => ({{
+          text: ds.label,
+          datasetIndex: i,
+          hidden: !c.isDatasetVisible(i),
+          pointStyle: ds.pointStyle,
+          fillStyle: ink,
+          strokeStyle: ink,
+          lineWidth: 1,
+          fontColor: primary,
+        }})),
+    }},
+  }};
+}}
+
+// Text with a surface halo so it stays readable over points.
+function haloText(ctx, text, px, py, align, color) {{
+  ctx.textAlign = align;
+  ctx.lineWidth = 4;
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = palette().surface;
+  ctx.strokeText(text, px, py);
+  ctx.fillStyle = color;
+  ctx.fillText(text, px, py);
+}}
+
+// Click selects the nearest network (not after a drag-zoom); double-click
+// also jumps to its table rows. Wires the zoom, PNG and log controls.
+function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
+  const canvas = chart.canvas;
+  let downAt = null;
+  canvas.addEventListener("mousedown", (e) => (downAt = [e.clientX, e.clientY]));
+  canvas.addEventListener("click", (e) => {{
+    if (downAt && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5) return;
+    const label = labelAt(e);
+    if (label) selectNetwork(label);
+  }});
+  canvas.addEventListener("dblclick", (e) => {{
+    const label = labelAt(e);
+    if (label) {{
+      selectNetwork(label);
+      showInTable(label);
+    }}
+  }});
+  box.querySelector('[data-zoom="in"]').addEventListener("click", () => chart.zoom(1.5));
+  box.querySelector('[data-zoom="out"]').addEventListener("click", () => chart.zoom(1 / 1.5));
+  box.querySelector('[data-zoom="reset"]').addEventListener("click", () => chart.resetZoom());
+  box.querySelector("[data-export]").addEventListener("click", () => exportPng(chart, title));
+  box.querySelector(".log-switch input")?.addEventListener("change", (e) => {{
+    charts.splice(charts.indexOf(chart), 1);
+    chart.destroy();
+    onLogSwitch(e.target.checked);
+  }});
+  charts.push(chart);
+}}
+
+// One chart with the networks along the x-axis (same order, grouping and
+// zoom behaviour everywhere). spec:
+//   title, versions        series to draw
+//   get(version, i)        y value for network index i (null = no point)
+//   log / logSwitch        log y-axis; logSwitch(on) rebuilds when toggled
+//   refLine                y value of a reference line (0 or 1), optional
+//   tick(v), tip(v, i, y)  axis tick and tooltip text
+//   checkVersions(v)       versions whose trial status marks this point
+//   spread                 draw trial spread (codelength chart only)
+function buildNetworkChart(box, spec, keep) {{
+  const labels = keep.map(([label]) => label);
+  const {{ ink, primary, border }} = palette();
+  const canvas = chartFrame(box, spec.title, spec.logSwitch ? spec.log : null);
+
   const groups = [];
   labels.forEach((label, index) => {{
     const name = groupOf(label);
@@ -541,17 +1212,110 @@ function renderCharts() {{
     else groups.push({{ name, start: index, end: index }});
   }});
 
-  const groupDividers = {{
-    id: "groupDividers",
+  const styling = pointStyling((ctx) => {{
+    const version = spec.versions[ctx.datasetIndex];
+    const i = keep[ctx.dataIndex]?.[1];
+    return {{
+      label: labels[ctx.dataIndex],
+      incomplete: spec.checkVersions(version).some((v) => isIncomplete(statusOf(v, i))),
+    }};
+  }});
+
+  const datasets = spec.versions.map((version) => ({{
+    label: version,
+    data: keep.map(([, i]) => {{
+      const y = spec.get(version, i);
+      return spec.log && !(y > 0) ? null : y;
+    }}),
+    showLine: true,
+    spanGaps: true,
+    fill: false,
+    borderColor: withAlpha(ink, 0.45),
+    borderWidth: 1.5,
+    borderDash: versionStyle(version).dash,
+    pointStyle: versionStyle(version).point,
+    ...styling,
+  }}));
+
+  // Overlay: trial spread, × for missing results, group dividers and names,
+  // the reference line and the selected network's marker line.
+  const overlay = {{
+    id: "overlay",
     afterDatasetsDraw(chart) {{
-      if (!groups.length) return;
-      const {{ ctx, chartArea: area, scales: {{ x }} }} = chart;
-      // Pixel halfway between network index-1 and index.
+      const {{ ctx, chartArea: area, scales: {{ x, y }} }} = chart;
       const edge = (index) => (x.getPixelForValue(index - 1) + x.getPixelForValue(index)) / 2;
+      const inView = (px) => px >= area.left - 1 && px <= area.right + 1;
       ctx.save();
       ctx.beginPath();
       ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
       ctx.clip();
+
+      if (spec.refLine != null) {{
+        const py = y.getPixelForValue(spec.refLine);
+        ctx.strokeStyle = primary;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(area.left, py);
+        ctx.lineTo(area.right, py);
+        ctx.stroke();
+      }}
+
+      if (spec.spread && checked("show-spread")) {{
+        const n = spec.versions.length;
+        spec.versions.forEach((version, vi) => {{
+          const dx = (vi - (n - 1) / 2) * 4;
+          ctx.lineWidth = 1.5;
+          keep.forEach(([label, i], index) => {{
+            const px = x.getPixelForValue(index) + dx;
+            if (!inView(px)) return;
+            const avg = value(SPREAD_METRIC, version, i);
+            const std = CHART_DATA.spread.std[version][i];
+            const min = CHART_DATA.spread.min[version][i];
+            if (avg == null) return;
+            const source = sourceOf(label);
+            const faded = highlightedSource && source !== highlightedSource;
+            ctx.strokeStyle = faded ? withAlpha(sourceColor(source), 0.25) : sourceColor(source);
+            if (std) {{
+              const top = y.getPixelForValue(avg + std);
+              const bottom = y.getPixelForValue(avg - std);
+              ctx.beginPath();
+              ctx.moveTo(px, top);
+              ctx.lineTo(px, bottom);
+              ctx.moveTo(px - 2.5, top);
+              ctx.lineTo(px + 2.5, top);
+              ctx.moveTo(px - 2.5, bottom);
+              ctx.lineTo(px + 2.5, bottom);
+              ctx.stroke();
+            }}
+            if (min != null && min !== avg) {{
+              const py = y.getPixelForValue(min);
+              ctx.strokeStyle = primary;
+              ctx.beginPath();
+              ctx.moveTo(px - 4, py);
+              ctx.lineTo(px + 4, py);
+              ctx.stroke();
+            }}
+          }});
+        }});
+      }}
+
+      if (checked("mark-incomplete")) {{
+        ctx.strokeStyle = primary;
+        ctx.lineWidth = 1.5;
+        keep.forEach(([, i], index) => {{
+          const px = x.getPixelForValue(index);
+          if (!inView(px)) return;
+          const failed = spec.versions.some((v) => spec.checkVersions(v).some((w) => allFailed(statusOf(w, i))));
+          if (!failed) return;
+          const py = area.bottom - 6;
+          ctx.beginPath();
+          ctx.moveTo(px - 4, py - 4);
+          ctx.lineTo(px + 4, py + 4);
+          ctx.moveTo(px + 4, py - 4);
+          ctx.lineTo(px - 4, py + 4);
+          ctx.stroke();
+        }});
+      }}
 
       ctx.strokeStyle = ink;
       ctx.lineWidth = 1;
@@ -563,144 +1327,340 @@ function renderCharts() {{
         ctx.lineTo(px, area.bottom);
         ctx.stroke();
       }}
-
-      // Names centred over the visible part of each group, with a surface
-      // halo so they stay readable over points; skipped when too narrow.
       ctx.setLineDash([]);
+
       ctx.font = "600 12px system-ui, sans-serif";
-      ctx.textAlign = "center";
       ctx.textBaseline = "top";
-      ctx.lineWidth = 4;
-      ctx.lineJoin = "round";
-      ctx.strokeStyle = surface;
-      ctx.fillStyle = ink;
       for (const group of groups) {{
         const left = Math.max(group.start === 0 ? area.left : edge(group.start), area.left);
         const right = Math.min(group.end === labels.length - 1 ? area.right : edge(group.end + 1), area.right);
         if (right - left < ctx.measureText(group.name).width + 12) continue;
-        ctx.strokeText(group.name, (left + right) / 2, area.top + 4);
-        ctx.fillText(group.name, (left + right) / 2, area.top + 4);
+        haloText(ctx, group.name, (left + right) / 2, area.top + 4, "center", ink);
+      }}
+
+      const sel = labels.indexOf(selectedNetwork);
+      if (sel !== -1) {{
+        const px = x.getPixelForValue(sel);
+        if (inView(px)) {{
+          ctx.strokeStyle = primary;
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(px, area.top);
+          ctx.lineTo(px, area.bottom);
+          ctx.stroke();
+          const right = px > (area.left + area.right) / 2;
+          haloText(ctx, selectedNetwork, px + (right ? -6 : 6), area.top + 22, right ? "right" : "left", primary);
+        }}
       }}
       ctx.restore();
     }},
   }};
 
-  const pointFill = (ctx) => {{
-    const source = sourceOf(labels[ctx.dataIndex] || "");
-    const color = sourceColor(source);
-    return highlightedSource && source !== highlightedSource ? withAlpha(color, 0.25) : color;
+  const yScale = spec.log
+    ? {{ type: "logarithmic", grid: {{ color: border }}, ticks: {{ color: ink, callback: spec.tick || logTick, autoSkip: false }} }}
+    : {{ beginAtZero: spec.refLine == null, grid: {{ color: border }}, ticks: {{ color: ink, callback: spec.tick }} }};
+  if (spec.refLine != null) Object.assign(yScale, {{ suggestedMin: spec.refLine, suggestedMax: spec.refLine }});
+
+  const chart = new Chart(canvas, {{
+    type: "line",
+    data: {{ labels, datasets }},
+    plugins: [overlay],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "index", intersect: false }},
+      plugins: {{
+        legend: versionLegend(),
+        tooltip: {{
+          usePointStyle: true,
+          callbacks: {{
+            title: (items) => (items.length ? labels[items[0].dataIndex] : ""),
+            afterTitle: (items) => {{
+              if (!items.length) return "";
+              const info = CHART_DATA.info[labels[items[0].dataIndex]] || {{}};
+              return `${{info.nodes ?? "?"}} nodes · ${{info.edges ?? "?"}} edges`;
+            }},
+            label: (item) => `Infomap ${{item.dataset.label}}: ${{spec.tip(item.dataset.label, keep[item.dataIndex][1], item.raw)}}`,
+            labelColor: (item) => ({{
+              borderColor: palette().surface,
+              backgroundColor: sourceColor(sourceOf(labels[item.dataIndex] || "")),
+            }}),
+            footer: (items) => {{
+              if (!items.length) return "";
+              const i = keep[items[0].dataIndex][1];
+              const shown = new Set(spec.versions.flatMap((v) => spec.checkVersions(v)));
+              return CHART_DATA.versions
+                .filter((v) => shown.has(v))
+                .map((v) => [v, statusOf(v, i)])
+                .filter(([, s]) => isIncomplete(s))
+                .map(([v, s]) => `⚠ Infomap ${{v}}: ${{s.ok}}/${{s.req}} trials${{s.err ? " — " + s.err.slice(0, 80) : ""}}`);
+            }},
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{
+        x: {{
+          offset: true,
+          ticks: {{ display: false }},
+          grid: {{ display: false }},
+          title: {{ display: true, text: `Networks (${{labels.length}}) — hover a point for its name`, color: ink }},
+        }},
+        y: yScale,
+      }},
+    }},
+  }});
+
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "index", {{ intersect: false }}, false);
+    return hit.length ? labels[hit[0].index] : null;
+  }};
+  attachInteractions(chart, box, spec.title, labelAt, (on) => spec.logSwitch(on));
+}}
+
+// Network size (log) against a metric (log): one point per network and
+// version, plus a median trend line per version.
+function buildScalingChart(box, metric, title, keep) {{
+  const axis = document.getElementById("scale-axis").value;
+  const {{ ink, primary, border }} = palette();
+  const canvas = chartFrame(box, title, null);
+  const versions = CHART_DATA.versions;
+
+  const points = (version) =>
+    keep
+      .map(([label, i]) => ({{ x: CHART_DATA.info[label][axis], y: value(metric, version, i), label, i }}))
+      .filter((p) => p.x > 0 && p.y > 0);
+
+  // Median y in half-decade bins of x, for bins with at least 3 networks.
+  const trend = (pts) => {{
+    const bins = new Map();
+    for (const p of pts) {{
+      const b = Math.floor(Math.log10(p.x) * 2);
+      if (!bins.has(b)) bins.set(b, []);
+      bins.get(b).push(p);
+    }}
+    return [...bins.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .filter(([, list]) => list.length >= 3)
+      .map(([, list]) => ({{ x: 10 ** median(list.map((p) => Math.log10(p.x))), y: median(list.map((p) => p.y)), n: list.length }}));
   }};
 
-  for (const {{ key, title }} of METRICS) {{
-    const box = document.createElement("div");
-    box.className = key === METRICS[0].key ? "chart-box wide" : "chart-box";
-    box.innerHTML = `
-      <div class="chart-head">
-        <h2>${{title}}</h2>
-        <div class="zoom-btns">
-          <button data-zoom="in" title="Zoom in">+</button>
-          <button data-zoom="out" title="Zoom out">&minus;</button>
-          <button data-zoom="reset" title="Back to the full view">Reset</button>
-        </div>
-      </div>
-      <p class="hint">Drag to zoom into an area · Ctrl + scroll to zoom · Shift + drag to pan</p>
-      <div class="canvas-wrap"><canvas></canvas></div>`;
-    container.appendChild(box);
+  const styling = pointStyling((ctx) => {{
+    const p = ctx.raw;
+    if (!p || p.label == null) return null;
+    const version = versions[ctx.datasetIndex];
+    return {{ label: p.label, incomplete: isIncomplete(statusOf(version, p.i)) }};
+  }});
 
-    const series = CHART_DATA.metrics[key];
-    const datasets = CHART_DATA.versions.map((version, vi) => ({{
-      label: version,
-      data: keep.map(([, i]) => series[version][i]),
-      showLine: true,
-      fill: false,
-      borderColor: withAlpha(ink, 0.45),
-      borderWidth: 1.5,
-      borderDash: versionStyle(vi).dash,
-      pointStyle: versionStyle(vi).point,
-      pointRadius: 4,
-      pointHoverRadius: 7,
-      pointBackgroundColor: pointFill,
-      pointBorderColor: surface,
-      pointBorderWidth: 1,
-      pointHoverBorderColor: cssVar("--text-primary"),
-    }}));
+  const pointSets = versions.map((version) => ({{
+    label: version,
+    data: points(version),
+    pointStyle: versionStyle(version).point,
+    showLine: false,
+    ...styling,
+  }}));
+  const trendSets = versions.map((version) => ({{
+    label: `${{version}} trend`,
+    trendOf: version,
+    data: trend(pointSets[versions.indexOf(version)].data),
+    type: "line",
+    showLine: true,
+    pointRadius: 0,
+    pointHoverRadius: 4,
+    pointBackgroundColor: primary,
+    pointBorderColor: primary,
+    borderColor: primary,
+    borderWidth: 2,
+    borderDash: versionStyle(version).dash,
+  }}));
 
-    const chart = new Chart(box.querySelector("canvas"), {{
-      type: "line",
-      data: {{ labels, datasets }},
-      plugins: [groupDividers],
-      options: {{
-        responsive: true,
-        maintainAspectRatio: false,
-        animation: false,
-        interaction: {{ mode: "index", intersect: false }},
-        plugins: {{
-          legend: {{
-            display: true,
-            position: "top",
-            title: {{ display: true, text: "Infomap version", font: {{ weight: "bold" }}, color: cssVar("--text-primary") }},
-            labels: {{
-              usePointStyle: true,
-              color: cssVar("--text-primary"),
-              generateLabels: (c) =>
-                c.data.datasets.map((ds, i) => ({{
-                  text: ds.label,
-                  datasetIndex: i,
-                  hidden: !c.isDatasetVisible(i),
-                  pointStyle: ds.pointStyle,
-                  fillStyle: ink,
-                  strokeStyle: ink,
-                  lineWidth: 1,
-                  fontColor: cssVar("--text-primary"),
-                }})),
-            }},
-          }},
-          tooltip: {{
-            usePointStyle: true,
-            callbacks: {{
-              title: (items) => (items.length ? labels[items[0].dataIndex] : ""),
-              afterTitle: (items) => {{
-                if (!items.length) return "";
-                const info = CHART_DATA.info[labels[items[0].dataIndex]] || {{}};
-                return `${{info.nodes ?? "?"}} nodes · ${{info.edges ?? "?"}} edges`;
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{ datasets: [...pointSets, ...trendSets] }},
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{
+          ...versionLegend((ds) => !ds.trendOf),
+          labels: {{
+            ...versionLegend().labels,
+            filter: (item, data) => item.trendItem || !data.datasets[item.datasetIndex]?.trendOf,
+            generateLabels: (c) => [
+              ...versionLegend().labels.generateLabels(c),
+              {{
+                text: "median trend (line style = version)",
+                trendItem: true,
+                pointStyle: "line",
+                strokeStyle: primary,
+                fillStyle: primary,
+                lineWidth: 2,
+                fontColor: primary,
+                hidden: c.data.datasets.every((ds, i) => !ds.trendOf || !c.isDatasetVisible(i)),
               }},
-              label: (item) => `Infomap ${{item.dataset.label}}: ${{formatValue(item.raw)}}`,
-              labelColor: (item) => ({{
-                borderColor: surface,
-                backgroundColor: sourceColor(sourceOf(labels[item.dataIndex] || "")),
-              }}),
-            }},
+            ],
           }},
-          zoom: {{
-            limits: {{ x: {{ min: "original", max: "original" }}, y: {{ min: "original", max: "original" }} }},
-            zoom: {{
-              mode: "xy",
-              drag: {{ enabled: true, backgroundColor: withAlpha(ink, 0.12), borderColor: ink, borderWidth: 1 }},
-              wheel: {{ enabled: true, modifierKey: "ctrl" }},
-            }},
-            pan: {{ enabled: true, mode: "xy", modifierKey: "shift" }},
+          // A version's points and its trend line are shown/hidden together;
+          // the trend entry shows/hides every trend line.
+          onClick: (e, item, legend) => {{
+            const c = legend.chart;
+            if (item.trendItem) {{
+              c.data.datasets.forEach((ds, i) => {{
+                if (ds.trendOf) c.setDatasetVisibility(i, item.hidden);
+              }});
+              c.update();
+              return;
+            }}
+            const version = c.data.datasets[item.datasetIndex].label;
+            const visible = c.isDatasetVisible(item.datasetIndex);
+            c.data.datasets.forEach((ds, i) => {{
+              if (ds.label === version || ds.trendOf === version) c.setDatasetVisibility(i, !visible);
+            }});
+            c.update();
           }},
         }},
-        scales: {{
-          x: {{
-            offset: true,
-            ticks: {{ display: false }},
-            grid: {{ display: false }},
-            title: {{ display: true, text: `Networks (${{labels.length}}) — hover a point for its name`, color: ink }},
+        tooltip: {{
+          usePointStyle: true,
+          callbacks: {{
+            title: (items) => {{
+              if (!items.length) return "";
+              const trendOf = items[0].dataset.trendOf;
+              return trendOf ? `Median trend — Infomap ${{trendOf}}` : items[0].raw.label;
+            }},
+            label: (item) =>
+              item.dataset.trendOf
+                ? `${{formatValue(item.raw.y)}} ${{UNITS[metric]}} at ~${{formatCount(item.raw.x)}} ${{axis}} (median of ${{item.raw.n}} networks)`
+                : `Infomap ${{item.dataset.label}}: ${{formatValue(item.raw.y)}} ${{UNITS[metric]}} · ${{formatCount(item.raw.x)}} ${{axis}}`,
+            labelColor: (item) =>
+              item.dataset.trendOf
+                ? {{ borderColor: palette().primary, backgroundColor: palette().primary }}
+                : {{ borderColor: palette().surface, backgroundColor: sourceColor(sourceOf(item.raw.label)) }},
+            labelPointStyle: (item) =>
+              item.dataset.trendOf ? {{ pointStyle: "line", rotation: 0 }} : {{ pointStyle: item.dataset.pointStyle, rotation: 0 }},
           }},
-          y: {{
-            beginAtZero: true,
-            grid: {{ color: border }},
-            ticks: {{ color: ink }},
-          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{
+        x: {{
+          type: "logarithmic",
+          grid: {{ color: border }},
+          ticks: {{ color: ink, callback: logTick, autoSkip: false }},
+          title: {{ display: true, text: `Number of ${{axis}} (log)`, color: ink }},
+        }},
+        y: {{
+          type: "logarithmic",
+          grid: {{ color: border }},
+          ticks: {{ color: ink, callback: logTick, autoSkip: false }},
+          title: {{ display: true, text: `${{UNITS[metric]}} (log)`, color: ink }},
         }},
       }},
-    }});
-    box.querySelector('[data-zoom="in"]').addEventListener("click", () => chart.zoom(1.5));
-    box.querySelector('[data-zoom="out"]').addEventListener("click", () => chart.zoom(1 / 1.5));
-    box.querySelector('[data-zoom="reset"]').addEventListener("click", () => chart.resetZoom());
-    charts.push(chart);
+    }},
+  }});
+
+  const labelAt = (e) => {{
+    const hit = chart
+      .getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false)
+      .filter((h) => !chart.data.datasets[h.datasetIndex].trendOf);
+    return hit.length ? chart.data.datasets[hit[0].datasetIndex].data[hit[0].index].label : null;
+  }};
+  attachInteractions(chart, box, title, labelAt, null);
+}}
+
+function addBox(container, wide) {{
+  const box = document.createElement("div");
+  box.className = wide ? "chart-box wide" : "chart-box";
+  container.appendChild(box);
+  return box;
+}}
+
+function renderCharts() {{
+  const containers = ["charts", "compare-charts", "scaling-charts"].map((id) => document.getElementById(id));
+  if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
+
+  charts.forEach((c) => c.destroy());
+  charts.length = 0;
+  containers.forEach((c) => (c.innerHTML = ""));
+
+  const keep = orderedDatasets();
+  renderSummary(keep);
+  if (!keep.length) {{
+    containers[0].innerHTML = '<p class="empty">No networks match the current filters.</p>';
+    return;
   }}
+  const [perNetwork, compare, scaling] = containers;
+  const ref = refVersion();
+  const others = CHART_DATA.versions.filter((v) => v !== ref);
+  document.getElementById("compare-note").textContent =
+    `each version relative to Infomap ${{ref}} (change it under “Compare against”)`;
+
+  // Per network: the measured averages.
+  for (const {{ key, title }} of METRICS) {{
+    const box = addBox(perNetwork, key === METRICS[0].key);
+    const build = () =>
+      buildNetworkChart(box, {{
+        title,
+        versions: CHART_DATA.versions,
+        get: (v, i) => value(key, v, i),
+        log: LOG_METRICS.has(key) && logScale[key],
+        logSwitch: LOG_METRICS.has(key) ? (on) => {{ logScale[key] = on; build(); }} : null,
+        tip: (v, i, y) => {{
+          let text = formatValue(y);
+          if (key === SPREAD_METRIC) {{
+            const std = CHART_DATA.spread.std[v][i];
+            const min = CHART_DATA.spread.min[v][i];
+            if (std != null) text += ` (± ${{formatValue(std)}}, best ${{formatValue(min)}})`;
+          }}
+          return text;
+        }},
+        checkVersions: (v) => [v],
+        spread: key === SPREAD_METRIC,
+      }}, keep);
+    build();
+  }}
+
+  // Version comparison against the reference version.
+  if (others.length) {{
+    const checkBoth = (v) => [v, ref];
+    buildNetworkChart(addBox(compare, true), {{
+      title: `Codelength difference (bits, vs ${{ref}})`,
+      versions: others,
+      get: (v, i) => {{
+        const a = value("avg_codelength", v, i);
+        const b = value("avg_codelength", ref, i);
+        return a != null && b != null ? a - b : null;
+      }},
+      refLine: 0,
+      tip: (v, i, y) => `${{formatDiff(y)}} bits (${{formatValue(value("avg_codelength", v, i))}} vs ${{formatValue(value("avg_codelength", ref, i))}})`,
+      checkVersions: checkBoth,
+    }}, keep);
+    for (const [metric, name] of [["avg_runtime_s", "Runtime"], ["avg_peak_ram_mb", "Peak RAM"]]) {{
+      const unit = UNITS[metric];
+      buildNetworkChart(addBox(compare, false), {{
+        title: `${{name}} ratio (× ${{ref}})`,
+        versions: others,
+        get: (v, i) => {{
+          const a = value(metric, v, i);
+          const b = value(metric, ref, i);
+          return a > 0 && b > 0 ? a / b : null;
+        }},
+        log: true,
+        refLine: 1,
+        tick: (v) => (logTick(v) ? `${{logTick(v)}}×` : ""),
+        tip: (v, i, y) => `${{formatRatio(y)}} (${{formatValue(value(metric, v, i))}} vs ${{formatValue(value(metric, ref, i))}} ${{unit}})`,
+        checkVersions: checkBoth,
+      }}, keep);
+    }}
+  }} else {{
+    compare.innerHTML = '<p class="empty">Only one Infomap version in the data — nothing to compare.</p>';
+  }}
+
+  // Scaling with network size.
+  buildScalingChart(addBox(scaling, false), "avg_runtime_s", "Runtime vs size", keep);
+  buildScalingChart(addBox(scaling, false), "avg_peak_ram_mb", "Peak RAM vs size", keep);
 }}
 
 if (window.ChartZoom) Chart.register(window.ChartZoom);
@@ -714,6 +1674,8 @@ document.getElementById("theme-toggle").addEventListener("click", () => {{
 }});
 
 renderFilter();
+renderSearch();
+renderSizeFilter();
 renderSortControls();
 applyFilter();
 </script>

@@ -17,6 +17,10 @@ __pycache__/
 
 bin/
 old_run/
+infomap_v1_7_1/
+infomap_v2_0_0/
+infomap_v2_15_1/
+
 
 # Virtual environment folder
 .networkscience/
