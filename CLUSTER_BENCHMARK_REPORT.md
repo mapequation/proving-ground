@@ -23,6 +23,9 @@ results in the interactive HTML report.
 | Seeds | `hash(...)`, which differs on every Python start | `zlib.crc32(...)`, reproducible |
 | Parallelism | One job | One SLURM job per source, CSVs merged afterwards |
 | Binaries | `infomap_v2.15.1` built on the login node, which needs glibc 2.38 and fails on compute nodes with glibc 2.35 | All three built **on a compute node** inside a batch job, needing at most glibc 2.34 |
+| Local script | Separate older code (NetworkX, no edge limit; stalled on `snap/memetracker9`) | Thin wrapper around the cluster script: identical logic and output, small defaults (section 3.2) |
+| Catalog errors | Only an edges-vs-nodes consistency check | Plus a list of known non-networks (skipped before download) and a stop when a file has far more nodes than its catalog entry |
+| Infomap output | Only the codelength was kept | Also the **best trial's** modules, levels and relative codelength savings, plus Infomap's own computation time (section 3.1) |
 
 ---
 
@@ -31,13 +34,16 @@ results in the interactive HTML report.
 | File | Purpose |
 |---|---|
 | `run_benchmarks_cluster.py` | The benchmark script (cluster version) |
-| `run_benchmarks.py` | Old local version, unchanged |
+| `run_benchmarks.py` | Local run on a PC: the **same code** as the cluster script with small defaults (section 3.2) |
 | `submit_benchmark.sh` | SLURM job script; arguments after the script name go to the Python script |
 | `build_infomap.sh` | SLURM job that builds the three Infomap versions on a compute node (section 4) |
 | `bin/infomap_v1.7.1`, `bin/infomap_v2.0.0`, `bin/infomap_v2.15.1` | Linux binaries used by the benchmark (executable, no `.exe`) |
 | `results_<source>.csv` | Results of one source job |
 | `benchmark_results3.csv` | All sources merged |
 | `RES-<jobname>-<jobid>.out/.err` | Job logs (progress / skip reasons and errors) |
+| `compute_features.py` | Step 2: structural properties of every converted network → `network_features.csv` (section 8.7) |
+| `submit_features.sh` | SLURM job script for `compute_features.py` |
+| `check_cluster_env.py` | Checks Python, packages, Infomap binaries (incl. glibc), script version and data folder before submitting (section 8.6) |
 | `generate_report.py` | Builds the interactive HTML report from a results CSV (section 9) |
 | `benchmark_report.html` | The generated report; open it in a browser |
 | `CLUSTER_BENCHMARK_REPORT.md` | This document |
@@ -65,6 +71,7 @@ Expected size: roughly 10–30 GB for ~383 networks / 168 M edges.
 | `--min-nodes` / `--max-nodes` | 10 / 1 000 000 | Node range |
 | `--max-edges` | 5 000 000 | Edge limit; reading stops once passed |
 | `--trials` | 3 | Infomap runs per network and version |
+| `--per-source` | all | At most this many networks per source, smallest first (used by the local script) |
 | `--timeout` | 3600 | Seconds per Infomap run |
 | `--output` | `benchmark_results3.csv` | Result CSV (appended to) |
 | `--data-root` | `/pfs/.../bogi/Networks` | Persistent storage (or env `BENCHMARK_DATA_ROOT`) |
@@ -75,9 +82,55 @@ Behaviour worth knowing:
 
 - **Resume:** rows already in `--output` are skipped.
 - **Retry:** rows with `trials_succeeded = 0` (not caused by a timeout) are removed from the CSV on start and run again.
-- **Too-big memory:** a network found to exceed `--max-edges` is recorded in its `.json` and not read again with the same or a lower limit.
+- **Too-big memory:** a network found to exceed `--max-edges` or `--max-nodes` is recorded in its `.json` (`"status": "too_big"`) and not read again with the same or lower limits. Reading stops as soon as either limit is passed.
+- **Known non-networks:** `KNOWN_NON_NETWORKS` lists catalog entries that are not networks although their size looks fine (currently `snap/memetracker9`, a multi-GB quote dump listed as 96 nodes). They are skipped before downloading.
+- **Catalog mismatch:** if a file turns out to hold far more nodes than its catalog entry (more than 100× and at least 10,000 more), reading stops and the network is recorded as `"status": "catalog_mismatch"` and skipped from then on. The threshold is generous on purpose: SNAP's `as-733` lists only its smallest snapshot (103 nodes) but is a real network with thousands.
 - **Memory check:** before each network the script compares a pessimistic estimate (1000 B per node + 1000 B per edge) against free RAM / the SLURM allocation and skips the network if it would not fit.
 - **`ahorn`** is disabled in `SOURCES` (hypergraphs; the clique projection can be far larger than advertised). It can be re-enabled once a projected-size check is added.
+
+### 3.1 Output columns
+
+One row per (network, Infomap version). Both `run_benchmarks_cluster.py` and the local `run_benchmarks.py` write the same columns.
+
+| Column | Meaning |
+|---|---|
+| `source`, `dataset`, `nodes`, `edges`, `density`, `directed` | The network |
+| `infomap_version`, `trials_requested`, `trials_succeeded` | The run |
+| `min_codelength`, `avg_codelength`, `std_codelength` | Codelength over the successful trials (bits) |
+| `avg_runtime_s`, `avg_peak_ram_mb` | Wall-clock time and peak memory measured from outside, averaged over trials |
+| `best_top_modules` | Number of top-level modules in the **best trial** (lowest codelength) |
+| `best_levels` | Depth of the module hierarchy in the best trial |
+| `best_relative_savings_pct` | Relative codelength savings of the best trial, in % (how much the partition compresses compared with no modules; one-level codelength = `min_codelength / (1 − savings/100)`) |
+| `avg_infomap_time_s` | Infomap's own reported computation time ("completed in"), averaged over trials. More precise than `avg_runtime_s` for tiny networks. |
+| `errors` | Error messages of failed trials, if any |
+
+Why the best trial: Infomap run with `--num-trials N` keeps only the partition with the lowest codelength, so the modules, levels and savings of that trial describe the partition a user actually gets, and they belong to the same run as `min_codelength`. If several trials tie, the first one is used. Time is a per-run cost, so it is averaged instead.
+
+The `best_*` and `avg_infomap_time_s` columns are read from the `.tree` header; a value a version does not print stays empty without failing the trial.
+
+**CSV layouts:** files written before these columns existed have a different layout. The cluster script refuses to resume into such a file (*"has a different column layout … pass a new --output file name"*), so a new run needs new output file names (section 8.6).
+
+### 3.2 Local runs (`run_benchmarks.py`)
+
+`run_benchmarks.py` runs exactly the same code as `run_benchmarks_cluster.py`, so local and cluster results are comparable. It only sets different defaults, and any option of the cluster script can be added to override them:
+
+| Default | Local value | Cluster value |
+|---|---|---|
+| `--max-nodes` / `--max-edges` | 5,000 / 20,000 | 1,000,000 / 5,000,000 |
+| `--per-source` | 2 | all |
+| `--output` | `benchmark_results_local.csv` | `benchmark_results3.csv` |
+| `--data-root` | `Networks/` next to the script (git-ignored) | `/pfs/.../bogi/Networks` |
+| Download cache | the `networks` package's existing cache on the PC | `<data-root>/cache` |
+| Infomap builds | `bin/infomap_v*.exe` (MSYS2 runtime added to PATH) | `bin/infomap_v*` |
+
+```powershell
+python run_benchmarks.py                                   # quick local run (~seconds to minutes)
+python run_benchmarks.py --dry-run                         # list candidates, download nothing
+python run_benchmarks.py --source snap --per-source 5 --max-edges 50000
+python generate_report.py benchmark_results_local.csv local_report.html
+```
+
+pyg networks need PyTorch Geometric the first time they are loaded (section 5); without it they are skipped with an `ImportError` line.
 
 ---
 
@@ -313,6 +366,103 @@ The first two lines keep a single header and append all rows. The last line prin
 
 ---
 
+### 8.6 New run with the structure columns
+
+Needed once, to fill the `best_*` and `avg_infomap_time_s` columns (section 3.1). Downloads and converted networks are reused, so only Infomap runs again.
+
+```bash
+# 1. Copy the updated script and the check to the cluster (PowerShell on your PC)
+scp "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\run_benchmarks_cluster.py" "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\check_cluster_env.py" bofa0005@kebnekaise.hpc2n.umu.se:/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/
+
+# 2. On the cluster (login node): check the environment; every line should be OK or WARN
+ml purge; ml load GCC/12.3.0 OpenMPI/4.1.5 Python/3.11.3
+source /pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/env/bin/activate
+python check_cluster_env.py
+
+#    ...and once on the compute-node type the jobs use (binary/glibc check that matters)
+sbatch -A hpc2n2026-113 -w b-cn1701 -t 00:05:00 -o check-%j.out --wrap "ml purge; ml load GCC/12.3.0 OpenMPI/4.1.5 Python/3.11.3; source /pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/env/bin/activate; python check_cluster_env.py"
+cat check-*.out
+
+# 3. Short test, as in section 7.2, with a new output name
+sbatch -J bench-test -t 00:20:00 -w b-cn1701 submit_benchmark.sh --source netzschleuder --max-edges 1000 --output test2.csv
+
+# 4. Full run, new file names (the old results_*.csv stay untouched)
+for s in snap netzschleuder ogb pyg paths; do
+    sbatch -J bench2-$s submit_benchmark.sh --source $s --output results2_$s.csv
+done
+
+# 5. Merge when all jobs are done
+head -1 results2_snap.csv > benchmark_results4.csv
+for f in results2_*.csv; do tail -n +2 "$f" >> benchmark_results4.csv; done
+```
+
+Check after the test that the new columns are filled:
+
+```bash
+python -c "import csv; r=list(csv.DictReader(open('test2.csv'))); c=['best_top_modules','best_levels','best_relative_savings_pct','avg_infomap_time_s']; print(len(r),'rows,', sum(all(x[k] for k in c) for x in r),'with all new columns filled')"
+```
+
+---
+
+### 8.7 Step 2: network properties (`compute_features.py`)
+
+Computes structural properties of every network the benchmark has converted (`Networks/infomap_input`, only conversions with `"status": "ok"`) and writes one row per network to `network_features.csv`, keyed by `source` + `dataset` like the benchmark results. It only **reads** the converted networks, so it can run while the benchmark jobs run. Resumable like the benchmark; failed rows are retried on the next run.
+
+| Column | Meaning |
+|---|---|
+| `source`, `dataset` | Join key with the benchmark CSV |
+| `domain`, `domain_all` | Domain from the catalogs' shared `domains` field (first label, and all), with the same vocabulary for every source: Social, Technological, Informational, Biological, Transportation, … |
+| `directed`, `nodes`, `edges`, `density` | As in the benchmark |
+| `avg_degree`, `max_degree` | Mean and maximum total degree |
+| `degree_heterogeneity` | ⟨k²⟩ / ⟨k⟩²: 1 for regular graphs, large when a few hubs dominate |
+| `self_loops` | Number of self-loops |
+| `reciprocity` | Directed only: share of edges whose reverse edge also exists; self-loops are left out (NetworkX counts them as unreciprocated, so its value can be slightly lower) |
+| `components`, `largest_component_share` | Weakly connected components; share of nodes in the largest |
+| `largest_scc_share` | Directed only: share of nodes in the largest strongly connected component |
+| `degree_assortativity` | Do high-degree nodes connect to high-degree nodes (> 0) or to low-degree ones (< 0)? |
+| `transitivity` | Global clustering coefficient (undirected view) |
+| `avg_local_clustering` | Mean local clustering (nodes with degree < 2 count as 0) |
+| `max_kcore` | Largest k such that a k-core exists |
+| `diameter_lower_bound` | **Approximate:** longest shortest path found by double-sweep BFS in the largest component; a true lower bound, usually exact or close |
+| `avg_path_length_sampled` | **Approximate:** mean shortest-path length from 100 random start nodes in the largest component |
+| `path_samples` | Start nodes actually used (fewer if the 300 s budget per network ran out) |
+| `compute_seconds`, `errors` | Time spent on the network; error message if it failed |
+
+Clustering, cores and path lengths use the undirected view of directed networks. Sampling is seeded per network, so results are reproducible.
+
+**Validated** against NetworkX on karate, email-Eu-core, ca-GrQc and p2p-Gnutella08: identical values for clustering, k-core, assortativity and component share, and for diameter and average path length where these could be computed exactly. On com-DBLP the average clustering matches SNAP's published 0.6324; the diameter lower bound (23) exceeds SNAP's listed 21, which is itself a sampled estimate.
+
+**Cost:** under 1 s for most networks; `com-DBLP` (1 M edges) takes 22 s; networks near the 5 M-edge limit a few minutes. The whole job should take about 1–2 h.
+
+**On the cluster (once):** install igraph in the venv on a login node.
+
+```bash
+ml purge; ml load GCC/12.3.0 OpenMPI/4.1.5 Python/3.11.3
+source /pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/env/bin/activate
+pip install igraph
+python check_cluster_env.py          # igraph / numpy / compute_features.py lines should be OK
+```
+
+**Copy the files** (PowerShell on your PC):
+
+```powershell
+scp "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\compute_features.py" "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\submit_features.sh" "E:\Bogi\2.Egyetem\Masterat\Erasmus_Research\check_cluster_env.py" bofa0005@kebnekaise.hpc2n.umu.se:/pfs/proj/nobackup/fs/projnb10/icelab-complex-networks/bogi/
+```
+
+**Test, then full run:**
+
+```bash
+sbatch -J feat-test -t 00:15:00 submit_features.sh --limit 20 --output features_test.csv
+# when done:
+python -c "import csv; r=list(csv.DictReader(open('features_test.csv'))); print(len(r),'networks,', sum(1 for x in r if x['errors']),'with errors')"
+
+sbatch -J features submit_features.sh --output network_features.csv
+```
+
+A job that hit its time limit: submit the same line again, it continues. Networks the benchmark converts later (if it is still running) are picked up by simply submitting again.
+
+**Locally:** `python compute_features.py` uses `Networks/` (what `run_benchmarks.py` converted). igraph on this PC was installed with `pip install --use-feature=truststore igraph`, because pip could not verify pypi.org's certificate otherwise (truststore uses Windows' certificate store).
+
 ## 9. Interactive HTML report (`generate_report.py`)
 
 Turns a results CSV into one self-contained HTML page for exploring the results.
@@ -320,10 +470,11 @@ Turns a results CSV into one self-contained HTML page for exploring the results.
 ### 9.1 Generate it
 
 ```bash
-python generate_report.py benchmark_results3.csv benchmark_report.html
+python generate_report.py benchmark_results4.csv benchmark_report.html --features network_features.csv
 ```
 
 - First argument: the CSV (default `benchmark_results.csv`); second: the output page (default `benchmark_report.html`).
+- `--features` (optional): the output of `compute_features.py` (section 8.7). Its properties become axes of the *Who wins where* map; without it the map uses the benchmark columns only. The script prints for how many networks properties were found.
 - Run it on your PC after copying the merged CSV from the cluster (section 8.5), then open the HTML in a browser.
 - The page loads Chart.js and its zoom plugin from `cdn.jsdelivr.net`, so it needs internet access when opened.
 - It reads whatever rows the CSV has (any number of networks, sources or versions), so rerun it after every new benchmark.
@@ -336,6 +487,7 @@ python generate_report.py benchmark_results3.csv benchmark_report.html
 | **Summary cards** | *Best codelength*: how often each version found the lowest codelength, plus ties · *Median runtime* / *Median peak RAM* per version, with the median ratio to the reference version · *Incomplete runs* per version |
 | **Per network** | Average codelength, runtime and peak RAM; one x position per network |
 | **Version comparison** | *Codelength difference* (version − reference, bits; below 0 = better) · *Runtime ratio* and *Peak RAM ratio* (version ÷ reference, log axis; below 1× = faster / less memory) |
+| **Who wins where** | 2D map: every network placed by two chosen properties, coloured by which of two versions found the lower codelength (section 9.6) |
 | **Scaling with network size** | Runtime and peak RAM against number of edges or nodes (log–log), with a median trend line per version |
 | **Full results table** | Every CSV row; follows the filters and order, highlights the selected network |
 
@@ -396,7 +548,25 @@ No five colours stay fully distinguishable for every reader (checked with the pa
 - **Trial spread** with 3 trials is a rough estimate. On most networks it is tiny (≈0.001 bits), so codelength differences larger than that between versions are real, not noise.
 - **First observation (old local CSV):** most networks give identical codelengths, but on several, 2.0.0 and 2.15.1 find codelengths 1–3.5 bits lower than 1.7.1. Worth checking on the cluster results.
 
-### 9.6 Where to change things in `generate_report.py`
+### 9.6 Who wins where (2D map)
+
+Answers *on which kind of network does which version find the better partition?*
+
+| Control | Effect |
+|---|---|
+| **A** / **B** | The two versions compared (default: oldest vs newest) |
+| **Better by** | `min codelength` (best of the trials, what `--num-trials` gives; default) or `avg codelength` (typical single run) |
+| **X** / **Y** + *log* | Any numeric quantity: network size and density; all `compute_features.py` properties (with `--features`); per version min / avg codelength, runtime, modules, levels, relative codelength savings, Infomap time; and the A-vs-B difference itself (bits or %) |
+
+**Colour** = relative codelength difference (A − B) / A on a diverging scale: **orange** = A found the lower codelength, **violet** = B did, **grey** = equal, meaning the difference is within the trial spread (std) of either version, or below 1e-6 bits. Colour strength grows with the size of the difference (square-root scale, so small real wins are visible). It is capped at the 95th percentile of the differences, so a few extreme networks do not wash out the rest; the cap and the counts per colour are in the legend under the chart.
+
+Points are semi-transparent, so overlapping regions look denser; zoom in to separate them. Click selects a network (as everywhere), the tooltip shows both codelengths, the difference, the verdict and the x / y values. Networks with a value ≤ 0 cannot be drawn on a log axis; how many were left out is written under the chart. The map follows the source and size filters.
+
+Colours: orange #eb6834 / violet #4a3aa7 (dark mode #d95926 / #9085e9), slots 2 and 7 of the palette, validated as a pair (colour-blind separation 29.5 light / 26.0 dark). Deliberately not blue / red, which already mean netzschleuder / snap.
+
+Next step (not built yet): a decision tree on the same data, to turn the zones into rules such as "B wins when density > X and modules < Y".
+
+### 9.7 Where to change things in `generate_report.py`
 
 | What | Where |
 |---|---|
@@ -405,6 +575,9 @@ No five colours stay fully distinguishable for every reader (checked with the pa
 | Version shapes and dashes | `VERSION_STYLES` (page script) |
 | Which charts get a log switch | `LOG_METRICS` (page script) |
 | Tie tolerance for "best codelength" | `TIE_TOLERANCE` (page script) |
+| Who-wins-where colours | `WIN_COLORS` (light, dark) |
+| Names of feature columns on the axes | `FEATURE_LABELS` |
+| Per-version columns offered as axes | `EXTRA_VERSION_COLUMNS` |
 
 ---
 
@@ -445,7 +618,7 @@ The script finds `.net` + `.json` and skips download and conversion. This is nee
   ```bash
   grep -h "skipped" RES-bench-*.err | sort | uniq
   ```
-- **Measurement floor for tiny networks:** runs shorter than the 20 ms RAM polling interval report ~0.02 s / ~0.05 MB, which are not real measurements (see section 9.5).
+- **Measurement floor for tiny networks:** runs shorter than the 20 ms RAM polling interval report ~0.02 s / ~0.05 MB, which are not real measurements (see section 9.5). For runtime, `avg_infomap_time_s` (Infomap's own timing) avoids this: on tiny networks it reports 0.004–0.009 s where the outside timing shows the ~0.02 s floor. Peak RAM of tiny runs remains unreliable.
 - **Memory:** after these changes Python needs well under 1 GB and Infomap ~1–3 GB at 5 M edges, so `--mem=16G` suffices. Raise it together with `--max-edges`.
 
 ---

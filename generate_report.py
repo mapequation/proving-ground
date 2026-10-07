@@ -4,11 +4,15 @@ Reads whatever rows are currently in the CSV -- any number of datasets or
 Infomap versions -- so it can be rerun as-is after a bigger run later; nothing
 here is sized to today's 3-dataset pass specifically.
 
-Usage: python generate_report.py [csv_path] [html_out_path]
+Usage: python generate_report.py [csv_path] [html_out_path] [--features network_features.csv]
+
+With --features (the output of compute_features.py) the network properties
+become available as axes of the "Who wins where" map.
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 import sys
@@ -23,6 +27,44 @@ METRICS = [
     ("avg_runtime_s", "Average runtime (s)"),
     ("avg_peak_ram_mb", "Average peak RAM (MB)"),
 ]
+
+# Per-version columns written by newer benchmark runs (report section 3.1);
+# offered as axes of the "Who wins where" map when the CSV has them.
+EXTRA_VERSION_COLUMNS = [
+    ("best_top_modules", "Top modules (best trial)"),
+    ("best_levels", "Levels (best trial)"),
+    ("best_relative_savings_pct", "Relative codelength savings (%)"),
+    ("avg_infomap_time_s", "Infomap time (s)"),
+]
+
+# Readable names for compute_features.py columns; others keep their name.
+FEATURE_LABELS = {
+    "avg_degree": "Average degree",
+    "max_degree": "Maximum degree",
+    "degree_heterogeneity": "Degree heterogeneity ⟨k²⟩/⟨k⟩²",
+    "self_loops": "Self-loops",
+    "reciprocity": "Reciprocity",
+    "components": "Components",
+    "largest_component_share": "Largest component share",
+    "largest_scc_share": "Largest strong component share",
+    "degree_assortativity": "Degree assortativity",
+    "transitivity": "Transitivity (global clustering)",
+    "avg_local_clustering": "Average local clustering",
+    "max_kcore": "Largest k-core",
+    "diameter_lower_bound": "Diameter (lower bound)",
+    "avg_path_length_sampled": "Average path length (sampled)",
+}
+# Feature columns that are keys, duplicates of benchmark columns or bookkeeping.
+FEATURE_SKIP = {"source", "dataset", "domain", "domain_all", "directed", "nodes", "edges", "density",
+                "path_samples", "compute_seconds", "errors"}
+
+# "Who wins where" diverging scale: orange = version A better, violet = B
+# better, grey = equal. Slots 2 and 7 of references/palette.md; validated as a
+# pair (CVD dE 29.5 light / 26.0 dark). Light orange is 2.78:1 on the chart
+# surface, so the tooltip, legend counts and table carry the values too. The
+# greys keep >= 3.7:1 so "equal" points stay visible.
+WIN_COLORS = {"a": ("#eb6834", "#d95926"), "b": ("#4a3aa7", "#9085e9"), "tie": ("#76746f", "#7d7b76")}
+
 
 # Colour encodes the network *source*; the Infomap version is carried by marker
 # shape and line dash instead (VERSION_STYLES in the page script).
@@ -65,7 +107,32 @@ def to_number(value: str) -> float | None:
     return float(value)
 
 
-def build_chart_data(rows: list[dict]) -> dict:
+def load_features(path: Path) -> dict[str, dict]:
+    """compute_features.py rows keyed by "source/dataset" (failed rows dropped)."""
+    with open(path, newline="", encoding="utf-8") as f:
+        return {f"{r['source']}/{r['dataset']}": r for r in csv.DictReader(f) if not r.get("errors")}
+
+
+def feature_data(features: dict[str, dict], labels: list[str]) -> dict:
+    """Numeric feature columns (as axes) and per-network values for the page."""
+    present = [features[l] for l in labels if l in features]
+    columns = []
+    for col in (present[0].keys() if present else []):
+        if col in FEATURE_SKIP:
+            continue
+        try:
+            [float(r[col]) for r in present if r[col] != ""]
+        except ValueError:
+            continue
+        columns.append([col, FEATURE_LABELS.get(col, col)])
+    values = {
+        l: {**{c: to_number(features[l][c]) for c, _ in columns}, "domain": features[l].get("domain", "")}
+        for l in labels if l in features
+    }
+    return {"featureColumns": columns, "features": values}
+
+
+def build_chart_data(rows: list[dict], features: dict[str, dict] | None = None) -> dict:
     dataset_labels: list[str] = []
     versions: list[str] = []
     for row in rows:
@@ -111,6 +178,9 @@ def build_chart_data(rows: list[dict]) -> dict:
         "metrics": {key: series_for(key) for key, _ in METRICS},
         "spread": {"min": series_for("min_codelength"), "std": series_for("std_codelength")},
         "status": status_for(),
+        "extraColumns": [[c, t] for c, t in EXTRA_VERSION_COLUMNS if rows and c in rows[0]],
+        "extra": {c: series_for(c) for c, _ in EXTRA_VERSION_COLUMNS if rows and c in rows[0]},
+        **feature_data(features or {}, dataset_labels),
     }
 
 
@@ -141,6 +211,9 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --text-secondary: #52514e;
     --border: #dedcd6;
     --link: #2a78d6;
+    --win-a: {WIN_COLORS['a'][0]};
+    --win-b: {WIN_COLORS['b'][0]};
+    --win-tie: {WIN_COLORS['tie'][0]};
 {source_css_vars(0)}
   }}
   @media (prefers-color-scheme: dark) {{
@@ -152,6 +225,9 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
       --text-secondary: #c3c2b7;
       --border: #3a3a36;
       --link: #3987e5;
+      --win-a: {WIN_COLORS['a'][1]};
+      --win-b: {WIN_COLORS['b'][1]};
+      --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
     }}
   }}
@@ -163,6 +239,9 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --text-secondary: #c3c2b7;
     --border: #3a3a36;
     --link: #3987e5;
+    --win-a: {WIN_COLORS['a'][1]};
+    --win-b: {WIN_COLORS['b'][1]};
+    --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
   }}
 
@@ -320,6 +399,32 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .section-head {{ display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
   .section-control {{ display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; color: var(--text-secondary); }}
 
+  .winmap-controls {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.9rem;
+    margin-bottom: 0.8rem;
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+  }}
+  .winmap-controls label {{ display: flex; align-items: center; gap: 0.35rem; }}
+  .winmap-controls select {{ max-width: 24rem; }}
+  .win-vs {{ font-weight: 600; }}
+  .win-legend {{
+    display: grid;
+    grid-template-columns: auto minmax(8rem, 22rem) auto;
+    justify-content: center;
+    align-items: center;
+    gap: 0.4rem 0.8rem;
+    margin-top: 0.6rem;
+    font-size: 0.85rem;
+  }}
+  .win-side {{ white-space: nowrap; color: var(--text-secondary); }}
+  .win-side b {{ color: var(--text-primary); font-weight: 600; }}
+  .win-bar {{ display: block; height: 0.65rem; border-radius: 3px; }}
+  .win-ticks {{ display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.15rem; }}
+  .win-note {{ grid-column: 1 / -1; margin: 0.2rem 0 0; font-size: 0.78rem; color: var(--text-secondary); text-align: center; }}
   .summary {{
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
@@ -448,6 +553,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
             <span><b>Colour</b> = source, <b>marker shape</b> = Infomap version.</span>
             <span>Hollow marker: some trials failed. &times; at the bottom: all trials failed.</span>
             <span>Runtime and RAM start on a log scale (switch per chart).</span>
+            <span><b>Who wins where:</b> each network placed by two chosen properties, orange = A better, violet = B better, grey = equal within the trial spread.</span>
           </span>
         </span>
         <span class="help-section">
@@ -516,6 +622,10 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
 
       <h2 class="section-title">Version comparison <span id="compare-note" class="section-note"></span></h2>
       <div id="compare-charts" class="chart-grid"></div>
+
+      <h2 class="section-title">Who wins where <span class="section-note">which version finds the lower codelength, by network properties</span></h2>
+      <div id="winmap-controls" class="winmap-controls"></div>
+      <div id="winmap-charts" class="chart-grid"></div>
 
       <div class="section-head">
         <h2 class="section-title">Scaling with network size</h2>
@@ -1570,6 +1680,256 @@ function buildScalingChart(box, metric, title, keep) {{
   attachInteractions(chart, box, title, labelAt, null);
 }}
 
+// ---------------------------------------------------------- who wins where
+
+// 2D map: each network placed by two chosen properties and coloured by the
+// relative codelength difference between versions A and B (diverging:
+// orange = A better, violet = B better, grey = equal within the trial spread).
+const winState = {{ a: null, b: null, basis: "min", x: "net:edges", xlog: true, y: "net:density", ylog: true }};
+
+// Every quantity that can go on an axis: [key, group, label, get(label, i)].
+function axisOptions() {{
+  const opts = [
+    ["net:nodes", "Network", "Nodes", (l) => CHART_DATA.info[l].nodes],
+    ["net:edges", "Network", "Edges", (l) => CHART_DATA.info[l].edges],
+    ["net:density", "Network", "Density", (l) => CHART_DATA.info[l].density],
+  ];
+  for (const [col, label] of CHART_DATA.featureColumns || []) {{
+    opts.push([`feat:${{col}}`, "Network properties", label, (l) => (CHART_DATA.features[l] || {{}})[col]]);
+  }}
+  opts.push(["diff:rel", "A vs B", "Relative codelength difference (%)", (l, i) => winValues(i)?.rel]);
+  opts.push(["diff:abs", "A vs B", "Codelength difference A − B (bits)", (l, i) => winValues(i)?.diff]);
+  for (const v of CHART_DATA.versions) {{
+    const group = `Infomap ${{v}}`;
+    opts.push([`ver:min:${{v}}`, group, `Min codelength — ${{v}}`, (l, i) => CHART_DATA.spread.min[v][i]]);
+    opts.push([`ver:avg:${{v}}`, group, `Avg codelength — ${{v}}`, (l, i) => value("avg_codelength", v, i)]);
+    opts.push([`ver:time:${{v}}`, group, `Avg runtime (s) — ${{v}}`, (l, i) => value("avg_runtime_s", v, i)]);
+    for (const [col, label] of CHART_DATA.extraColumns || []) {{
+      opts.push([`ver:${{col}}:${{v}}`, group, `${{label}} — ${{v}}`, (l, i) => CHART_DATA.extra[col][v][i]]);
+    }}
+  }}
+  return opts;
+}}
+
+function axisOption(key) {{
+  return axisOptions().find(([k]) => k === key) || axisOptions()[0];
+}}
+
+// Codelengths of A and B on network i and how they compare, or null.
+function winValues(i) {{
+  const {{ a: A, b: B, basis }} = winState;
+  if (!A || !B || A === B) return null;
+  const pick = (v) => (basis === "min" ? CHART_DATA.spread.min[v][i] : value("avg_codelength", v, i));
+  const a = pick(A);
+  const b = pick(B);
+  if (a == null || b == null) return null;
+  const diff = a - b;  // > 0: B found a lower (better) codelength
+  const noise = Math.max(CHART_DATA.spread.std[A][i] || 0, CHART_DATA.spread.std[B][i] || 0, TIE_TOLERANCE);
+  return {{ a, b, diff, rel: a ? (100 * diff) / a : 0, neutral: Math.abs(diff) <= noise }};
+}}
+
+function hexToRgb(hex) {{
+  const n = parseInt(hex.replace("#", "").slice(0, 6), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}}
+
+// Linear mix of two hex colours (t = 0 gives `from`, 1 gives `to`).
+function mixHex(from, to, t) {{
+  const [a, b] = [hexToRgb(from), hexToRgb(to)];
+  return "#" + a.map((x, k) => Math.round(x + (b[k] - x) * t).toString(16).padStart(2, "0")).join("");
+}}
+
+function renderWinControls() {{
+  const box = document.getElementById("winmap-controls");
+  const versions = CHART_DATA.versions;
+  if (versions.length < 2) {{
+    box.innerHTML = '<p class="empty">Only one Infomap version in the data — nothing to compare.</p>';
+    return;
+  }}
+  winState.a ??= versions[0];
+  winState.b ??= versions[versions.length - 1];
+
+  const versionSelect = (id, current) =>
+    `<select id="${{id}}">${{versions.map((v) => `<option value="${{v}}" ${{v === current ? "selected" : ""}}>Infomap ${{v}}</option>`).join("")}}</select>`;
+  const axisSelect = (id, current) => {{
+    const groups = new Map();
+    for (const [key, group, label] of axisOptions()) {{
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(`<option value="${{key}}" ${{key === current ? "selected" : ""}}>${{label}}</option>`);
+    }}
+    return `<select id="${{id}}">${{[...groups].map(([g, o]) => `<optgroup label="${{g}}">${{o.join("")}}</optgroup>`).join("")}}</select>`;
+  }};
+
+  box.innerHTML = `
+    <label>A ${{versionSelect("win-a", winState.a)}}</label>
+    <span class="win-vs">vs</span>
+    <label>B ${{versionSelect("win-b", winState.b)}}</label>
+    <label>Better by
+      <select id="win-basis">
+        <option value="min" ${{winState.basis === "min" ? "selected" : ""}}>min codelength (best of the trials)</option>
+        <option value="avg" ${{winState.basis === "avg" ? "selected" : ""}}>avg codelength (typical run)</option>
+      </select></label>
+    <label>X ${{axisSelect("win-x", winState.x)}}</label>
+    <label class="log-switch"><input id="win-xlog" type="checkbox" ${{winState.xlog ? "checked" : ""}} /> log</label>
+    <label>Y ${{axisSelect("win-y", winState.y)}}</label>
+    <label class="log-switch"><input id="win-ylog" type="checkbox" ${{winState.ylog ? "checked" : ""}} /> log</label>`;
+
+  const bind = (id, key, prop = "value") =>
+    document.getElementById(id).addEventListener("change", (e) => {{
+      winState[key] = e.target[prop];
+      renderWinMap();
+    }});
+  bind("win-a", "a");
+  bind("win-b", "b");
+  bind("win-basis", "basis");
+  bind("win-x", "x");
+  bind("win-y", "y");
+  bind("win-xlog", "xlog", "checked");
+  bind("win-ylog", "ylog", "checked");
+}}
+
+// Rebuilds only the 2D map (its controls changed); the other charts stay.
+function renderWinMap() {{
+  const container = document.getElementById("winmap-charts");
+  for (const c of [...charts]) {{
+    if (container.contains(c.canvas)) {{
+      charts.splice(charts.indexOf(c), 1);
+      c.destroy();
+    }}
+  }}
+  container.innerHTML = "";
+  const keep = orderedDatasets();
+  if (!keep.length || CHART_DATA.versions.length < 2) return;
+  if (winState.a === winState.b) {{
+    container.innerHTML = '<p class="empty">Choose two different versions for A and B.</p>';
+    return;
+  }}
+  buildWinMap(addBox(container, true), keep);
+}}
+
+function buildWinMap(box, keep) {{
+  const {{ ink, primary, surface, border }} = palette();
+  const {{ a: A, b: B }} = winState;
+  const title = `Who wins where: Infomap ${{A}} vs ${{B}}`;
+  const canvas = chartFrame(box, title, null);
+  const [, , xLabel, getX] = axisOption(winState.x);
+  const [, , yLabel, getY] = axisOption(winState.y);
+
+  const points = [];
+  let hidden = 0;
+  for (const [label, i] of keep) {{
+    const w = winValues(i);
+    const x = getX(label, i);
+    const y = getY(label, i);
+    if (!w || x == null || y == null || Number.isNaN(+x) || Number.isNaN(+y)) continue;
+    if ((winState.xlog && !(x > 0)) || (winState.ylog && !(y > 0))) {{
+      hidden++;
+      continue;
+    }}
+    points.push({{ x: +x, y: +y, label, i, ...w }});
+  }}
+
+  // Colour scale capped at the 95th percentile of the non-equal differences,
+  // so a few extreme networks do not wash everything else out to grey.
+  const mags = points.filter((p) => !p.neutral).map((p) => Math.abs(p.rel)).sort((m, n) => m - n);
+  const cap = mags.length ? Math.max(mags[Math.floor(0.95 * (mags.length - 1))], 0.01) : 1;
+  const capText = cap >= 10 ? cap.toFixed(0) : cap >= 1 ? cap.toFixed(1) : cap.toPrecision(2);
+  const colA = cssVar("--win-a");
+  const colB = cssVar("--win-b");
+  const colTie = cssVar("--win-tie");
+  const colorOf = (p) => {{
+    if (p.neutral) return colTie;
+    // Square root: small but real wins already get a clear colour; grey stays for "equal".
+    const t = Math.sqrt(Math.min(Math.abs(p.rel) / cap, 1));
+    return mixHex(colTie, p.rel > 0 ? colB : colA, 0.55 + 0.45 * t);
+  }};
+  const counts = {{
+    a: points.filter((p) => !p.neutral && p.rel < 0).length,
+    b: points.filter((p) => !p.neutral && p.rel > 0).length,
+    tie: points.filter((p) => p.neutral).length,
+  }};
+
+  const faded = (p) => highlightedSource && sourceOf(p.label) !== highlightedSource;
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{
+      datasets: [{{
+        label: "networks",
+        data: points,
+        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 8 : 5),
+        pointHoverRadius: 8,
+        pointBackgroundColor: (ctx) => (ctx.raw ? withAlpha(colorOf(ctx.raw), faded(ctx.raw) ? 0.15 : 0.8) : colTie),
+        pointBorderColor: (ctx) => (ctx.raw?.label === selectedNetwork ? primary : withAlpha(surface, 0.9)),
+        pointBorderWidth: (ctx) => (ctx.raw?.label === selectedNetwork ? 2.5 : 0.75),
+      }}],
+    }},
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          callbacks: {{
+            title: (items) => (items.length ? items[0].raw.label : ""),
+            afterTitle: (items) => {{
+              const d = items.length ? (CHART_DATA.features[items[0].raw.label] || {{}}).domain : "";
+              return d ? `domain: ${{d}}` : "";
+            }},
+            label: (item) => {{
+              const p = item.raw;
+              const verdict = p.neutral ? "equal (within trial spread)" : `Infomap ${{p.rel > 0 ? B : A}} better`;
+              return [
+                `Infomap ${{A}}: ${{formatValue(p.a)}} bits · Infomap ${{B}}: ${{formatValue(p.b)}} bits`,
+                `A − B: ${{formatDiff(p.diff)}} bits (${{p.rel >= 0 ? "+" : "−"}}${{Math.abs(p.rel).toFixed(2)}}%) → ${{verdict}}`,
+                `${{xLabel}}: ${{formatValue(p.x)}} · ${{yLabel}}: ${{formatValue(p.y)}}`,
+              ];
+            }},
+            labelColor: (item) => ({{ borderColor: surface, backgroundColor: colorOf(item.raw) }}),
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{
+        x: {{
+          type: winState.xlog ? "logarithmic" : "linear",
+          grid: {{ color: border }},
+          ticks: {{ color: ink, ...(winState.xlog ? {{ callback: logTick, autoSkip: false }} : {{}}) }},
+          title: {{ display: true, text: `${{xLabel}}${{winState.xlog ? " (log)" : ""}}`, color: ink }},
+        }},
+        y: {{
+          type: winState.ylog ? "logarithmic" : "linear",
+          grid: {{ color: border }},
+          ticks: {{ color: ink, ...(winState.ylog ? {{ callback: logTick, autoSkip: false }} : {{}}) }},
+          title: {{ display: true, text: `${{yLabel}}${{winState.ylog ? " (log)" : ""}}`, color: ink }},
+        }},
+      }},
+    }},
+  }});
+
+  // Legend: the diverging scale with counts, plus what is not shown.
+  const legend = document.createElement("div");
+  legend.className = "win-legend";
+  legend.innerHTML = `
+    <span class="win-side"><b>Infomap ${{A}} better</b> · ${{counts.a}}</span>
+    <span class="win-scale">
+      <span class="win-bar" style="background: linear-gradient(90deg, ${{colA}}, ${{colTie}} 50%, ${{colB}})"></span>
+      <span class="win-ticks"><span>−${{capText}}%</span><span>equal · ${{counts.tie}}</span><span>+${{capText}}%</span></span>
+    </span>
+    <span class="win-side"><b>Infomap ${{B}} better</b> · ${{counts.b}}</span>
+    <p class="win-note">Colour: (A − B) / A of the ${{winState.basis}} codelength, capped at the 95th percentile (${{capText}}%).
+    Grey: difference within the trial spread (std) of either version.
+    ${{points.length}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis)` : ""}}.</p>`;
+  box.appendChild(legend);
+
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false);
+    return hit.length ? chart.data.datasets[0].data[hit[0].index].label : null;
+  }};
+  attachInteractions(chart, box, title, labelAt, null);
+}}
+
 function addBox(container, wide) {{
   const box = document.createElement("div");
   box.className = wide ? "chart-box wide" : "chart-box";
@@ -1578,7 +1938,7 @@ function addBox(container, wide) {{
 }}
 
 function renderCharts() {{
-  const containers = ["charts", "compare-charts", "scaling-charts"].map((id) => document.getElementById(id));
+  const containers = ["charts", "compare-charts", "scaling-charts", "winmap-charts"].map((id) => document.getElementById(id));
   if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
 
   charts.forEach((c) => c.destroy());
@@ -1658,6 +2018,8 @@ function renderCharts() {{
     compare.innerHTML = '<p class="empty">Only one Infomap version in the data — nothing to compare.</p>';
   }}
 
+  renderWinMap();
+
   // Scaling with network size.
   buildScalingChart(addBox(scaling, false), "avg_runtime_s", "Runtime vs size", keep);
   buildScalingChart(addBox(scaling, false), "avg_peak_ram_mb", "Peak RAM vs size", keep);
@@ -1677,6 +2039,7 @@ renderFilter();
 renderSearch();
 renderSizeFilter();
 renderSortControls();
+renderWinControls();
 applyFilter();
 </script>
 </body>
@@ -1685,17 +2048,27 @@ applyFilter();
 
 
 def main() -> None:
-    csv_path = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_CSV
-    out_path = Path(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_OUT
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("csv_path", nargs="?", type=Path, default=DEFAULT_CSV)
+    parser.add_argument("out_path", nargs="?", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--features", type=Path, help="network_features.csv from compute_features.py")
+    args = parser.parse_args()
 
-    if not csv_path.exists():
-        print(f"{csv_path} does not exist yet -- run run_benchmarks.py first.", file=sys.stderr)
+    if not args.csv_path.exists():
+        print(f"{args.csv_path} does not exist yet -- run run_benchmarks.py first.", file=sys.stderr)
         sys.exit(1)
+    features = None
+    if args.features:
+        if not args.features.exists():
+            sys.exit(f"{args.features} does not exist -- run compute_features.py first")
+        features = load_features(args.features)
 
-    rows = load_rows(csv_path)
-    chart_data = build_chart_data(rows)
-    out_path.write_text(render_html(rows, chart_data, csv_path.name), encoding="utf-8")
-    print(f"Wrote {out_path} ({len(rows)} rows)")
+    rows = load_rows(args.csv_path)
+    chart_data = build_chart_data(rows, features)
+    args.out_path.write_text(render_html(rows, chart_data, args.csv_path.name), encoding="utf-8")
+    matched = len(chart_data["features"])
+    extra = f", properties for {matched} of {len(chart_data['datasets'])} networks" if features is not None else ""
+    print(f"Wrote {args.out_path} ({len(rows)} rows{extra})")
 
 
 if __name__ == "__main__":

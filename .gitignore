@@ -16,6 +16,7 @@ __pycache__/
 .vscode/
 
 bin/
+Networks/
 old_run/
 infomap_v1_7_1/
 infomap_v2_0_0/

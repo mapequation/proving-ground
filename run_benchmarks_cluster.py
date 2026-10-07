@@ -16,6 +16,9 @@ Built for unattended cluster runs:
   and a restarted job skips rows already present.
 - Every Infomap run has a timeout.
 
+The local script run_benchmarks.py runs this same code with small defaults
+(and the Windows .exe builds), so local and cluster results are comparable.
+
 Typical use (one cluster job per source)::
 
     python run_benchmarks_cluster.py --source snap
@@ -31,6 +34,7 @@ import csv
 import fnmatch
 import itertools
 import json
+import math
 import os
 import re
 import statistics
@@ -89,6 +93,25 @@ UNKNOWN_SIZE_ALLOWLIST = [
     "paths/wikispeedia",
 ]
 
+# Catalog entries that are not networks, although their advertised size looks
+# fine; skipped before downloading. "<source>/<name>": reason.
+KNOWN_NON_NETWORKS = {
+    "snap/memetracker9": "MemeTracker quote dump (multi-GB text), catalog says 96 nodes",
+}
+
+# While converting, reading stops once a network has far more nodes than its
+# catalog entry says -- NODE_MISMATCH_FACTOR times as many, and at least
+# NODE_MISMATCH_SLACK more: the file is then something else than the
+# advertised network (as with memetracker9), and reading on would be wasted.
+# Generous on purpose: some catalogs undercount (SNAP's as-733 lists its
+# smallest snapshot, 103 nodes, while the file holds thousands).
+NODE_MISMATCH_FACTOR = 100
+NODE_MISMATCH_SLACK = 10_000
+
+# The Windows builds (MSYS2 UCRT64 toolchain, see bin/build_infomap.ps1) need
+# that toolchain's runtime DLLs on PATH.
+MSYS2_UCRT64_BIN = Path("C:/msys64/ucrt64/bin")
+
 # Deliberately pessimistic guess at Infomap's own memory use, used only to
 # refuse a run that clearly would not fit. Tighten it with the measured
 # avg_peak_ram_mb column once a few large networks have run.
@@ -110,6 +133,10 @@ FIELDNAMES = [
     "std_codelength",
     "avg_runtime_s",
     "avg_peak_ram_mb",
+    "best_top_modules",
+    "best_levels",
+    "best_relative_savings_pct",
+    "avg_infomap_time_s",
     "errors",
 ]
 
@@ -131,6 +158,11 @@ class TrialOutcome:
     runtime_s: float | None = None
     peak_rss_mb: float | None = None
     error: str | None = None
+    # Read from Infomap's .tree header; None when a version does not print it.
+    top_modules: int | None = None
+    levels: int | None = None
+    relative_savings_pct: float | None = None
+    infomap_time_s: float | None = None
 
 
 def log(message: str) -> None:
@@ -164,6 +196,10 @@ def select_candidates(source_name: str, module, limits: argparse.Namespace) -> l
         nodes = getattr(dataset, "nodes", None)
         edges = getattr(dataset, "edges", None)
 
+        reason = KNOWN_NON_NETWORKS.get(f"{source_name}/{dataset.name}")
+        if reason:
+            log(f"{tag} skipped, not a network: {reason}")
+            continue
         if nodes is not None and not (limits.min_nodes <= nodes <= limits.max_nodes):
             log(f"{tag} skipped, advertised nodes out of range (nodes={nodes})")
             continue
@@ -192,34 +228,45 @@ def select_candidates(source_name: str, module, limits: argparse.Namespace) -> l
     return selected
 
 
-def stream_link_list(handle, path: Path, directed: bool, max_edges: int) -> tuple[int, int] | None:
+def stream_link_list(handle, path: Path, directed: bool, max_edges: int, max_nodes: int) -> tuple[int, int] | str:
     """Write an Infomap link-list straight from the downloaded file.
 
     Node labels are remapped to 0..n-1, since Infomap's plain link-list format
     only accepts integer ids and several datasets carry text labels. Repeated
     edges are dropped (and u-v / v-u merged when undirected), matching what a
-    networkx graph used to give. Returns (nodes, edges), or None as soon as
-    the edge count passes *max_edges*.
+    networkx graph used to give. Returns (nodes, edges), or "edges" / "nodes"
+    as soon as the edge count passes *max_edges* or the node count *max_nodes*.
     """
     node_ids: dict[str, int] = {}
     seen: set[int] = set()  # (a << 32) | b: far smaller than a set of tuples
     partial = path.with_name(path.name + ".part")
-    with open(partial, "w", encoding="utf-8") as f:
-        for u, v in handle.edges():
-            a = node_ids.setdefault(u, len(node_ids))
-            b = node_ids.setdefault(v, len(node_ids))
-            if not directed and b < a:
-                a, b = b, a
-            key = (a << 32) | b
-            if key in seen:
-                continue
-            seen.add(key)
-            if len(seen) > max_edges:
-                break
-            f.write(f"{a} {b} 1\n")
-    if len(seen) > max_edges:
+    stopped = None
+    # A source that fails while being read (e.g. an unreadable archive) must
+    # not leave a half-written .part file behind.
+    try:
+        with open(partial, "w", encoding="utf-8") as f:
+            for u, v in handle.edges():
+                a = node_ids.setdefault(u, len(node_ids))
+                b = node_ids.setdefault(v, len(node_ids))
+                if len(node_ids) > max_nodes:
+                    stopped = "nodes"
+                    break
+                if not directed and b < a:
+                    a, b = b, a
+                key = (a << 32) | b
+                if key in seen:
+                    continue
+                seen.add(key)
+                if len(seen) > max_edges:
+                    stopped = "edges"
+                    break
+                f.write(f"{a} {b} 1\n")
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    if stopped:
         partial.unlink()
-        return None
+        return stopped
     partial.replace(path)
     return len(node_ids), len(seen)
 
@@ -237,7 +284,8 @@ def prepare_network(source_name: str, module, dataset, input_root: Path, limits)
     The link-list and a small JSON record of its size live under
     *input_root* and are reused by later runs. A network found too large is
     recorded too, so later runs with the same or a lower edge limit skip it
-    without downloading or streaming it again.
+    without downloading or streaming it again; so is a file that turned out
+    to hold far more nodes than its catalog entry (see NODE_MISMATCH_FACTOR).
     """
     tag = f"[{source_name}/{dataset.name}]"
     out_dir = input_root / source_name
@@ -245,11 +293,23 @@ def prepare_network(source_name: str, module, dataset, input_root: Path, limits)
     network_path = out_dir / f"{sanitize(dataset.name)}.net"
     meta_path = network_path.with_suffix(".json")
 
+    advertised = getattr(dataset, "nodes", None)
+    catalog_cap = max(NODE_MISMATCH_FACTOR * advertised, advertised + NODE_MISMATCH_SLACK) if advertised else math.inf
+
     meta = None
     if meta_path.exists():
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        if meta["status"] == "too_big" and meta["max_edges"] >= limits.max_edges:
-            log(f"{tag} skipped, known to exceed {meta['max_edges']} edges")
+        # Older records only hold max_edges: they were all cut by the edge limit.
+        if (
+            meta["status"] == "too_big"
+            and meta["max_edges"] >= limits.max_edges
+            and meta.get("max_nodes", math.inf) >= limits.max_nodes
+        ):
+            log(f"{tag} skipped, known to exceed the size limits")
+            return None
+        # Re-checked when the threshold has been raised since it was recorded.
+        if meta["status"] == "catalog_mismatch" and catalog_cap <= meta.get("node_cap", 0):
+            log(f"{tag} skipped, known not to match its catalog entry")
             return None
         if meta["status"] != "ok" or not network_path.exists():
             meta = None
@@ -257,15 +317,20 @@ def prepare_network(source_name: str, module, dataset, input_root: Path, limits)
     if meta is None:
         handle = module.load(dataset.name)
         directed = bool(handle.dataset.directed)
-        counts = stream_link_list(handle, network_path, directed, limits.max_edges)
-        if counts is None:
-            meta = {"status": "too_big", "max_edges": limits.max_edges}
+        node_cap = min(limits.max_nodes, catalog_cap)
+        result = stream_link_list(handle, network_path, directed, limits.max_edges, node_cap)
+        if result == "nodes" and catalog_cap < limits.max_nodes:
+            meta = {"status": "catalog_mismatch", "advertised_nodes": advertised, "node_cap": node_cap}
+            reason = f"over {node_cap} nodes although its catalog entry says {advertised}; probably not a plain network"
+        elif isinstance(result, str):
+            meta = {"status": "too_big", "max_edges": limits.max_edges, "max_nodes": limits.max_nodes}
+            reason = f"more than {limits.max_edges} edges" if result == "edges" else f"more than {limits.max_nodes} nodes"
         else:
-            nodes, edges = counts
+            nodes, edges = result
             meta = {"status": "ok", "directed": directed, "nodes": nodes, "edges": edges}
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
-        if counts is None:
-            log(f"{tag} skipped, more than {limits.max_edges} edges")
+        if meta["status"] != "ok":
+            log(f"{tag} skipped, {reason}")
             return None
 
     nodes, edges = meta["nodes"], meta["edges"]
@@ -308,25 +373,66 @@ def estimated_infomap_bytes(dataset: DatasetInfo) -> int:
 
 
 def discover_binaries() -> list[tuple[str, Path]]:
-    """Linux Infomap builds in bin/, named infomap_v<version>."""
+    """Infomap builds in bin/: infomap_v<version> on Linux, .exe on Windows."""
+    windows = os.name == "nt"
     binaries = []
     for exe_path in sorted(BIN_DIR.glob("infomap_v*")):
-        if exe_path.suffix == ".exe" or not exe_path.is_file() or not os.access(exe_path, os.X_OK):
+        if (exe_path.suffix == ".exe") != windows or not exe_path.is_file() or not os.access(exe_path, os.X_OK):
             continue
-        version = exe_path.name.removeprefix("infomap_v")
+        version = exe_path.name.removeprefix("infomap_v").removesuffix(".exe")
         binaries.append((version, exe_path))
     return binaries
 
 
-def parse_tree_header(tree_path: Path) -> tuple[float, int]:
+# Optional .tree header values: (field, pattern, type). Only the codelength is
+# required; a line missing from some Infomap version just leaves its value empty.
+TREE_HEADER_FIELDS = [
+    ("top_modules", r"(\d+)\s+top modules", int),
+    ("levels", r"(\d+)\s+levels", int),
+    ("relative_savings_pct", r"relative codelength savings\s+([\d.eE+-]+)%", float),
+    ("infomap_time_s", r"completed in\s+([\d.eE+-]+)\s*s", float),
+]
+
+
+def parse_tree_header(tree_path: Path) -> dict:
+    """Codelength plus the TREE_HEADER_FIELDS found in a .tree file's header.
+
+    15 lines leave room for the extra header lines newer versions print
+    (2.15.1 adds "trials 1 of 1" and "flow model ...").
+    """
     with open(tree_path, encoding="utf-8", errors="ignore") as f:
-        header = "".join(itertools.islice(f, 10))
+        header = "".join(itertools.islice(f, 15))
 
     codelength_match = re.search(r"codelength\s+([\d.eE+-]+)\s+bits", header)
-    modules_match = re.search(r"with\s+(\d+)\s+top modules", header)
-    if not codelength_match or not modules_match:
+    if not codelength_match:
         raise RuntimeError(f"could not parse tree header:\n{header}")
-    return float(codelength_match.group(1)), int(modules_match.group(1))
+    values = {"codelength": float(codelength_match.group(1))}
+    for field, pattern, cast in TREE_HEADER_FIELDS:
+        match = re.search(pattern, header)
+        values[field] = cast(match.group(1)) if match else None
+    return values
+
+
+def best_trial_columns(successful: list[TrialOutcome]) -> dict:
+    """Structure of the best trial plus Infomap's own time, as CSV columns.
+
+    The best trial is the one with the lowest codelength -- the partition
+    Infomap itself keeps when run with --num-trials -- so its modules, levels
+    and savings describe the same partition as min_codelength (ties: the first
+    such trial). Time is a per-run cost, so it is averaged instead.
+    """
+    best = min(successful, key=lambda o: o.codelength) if successful else None
+    times = [o.infomap_time_s for o in successful if o.infomap_time_s is not None]
+
+    def blank(v):
+        return "" if v is None else v
+
+    return {
+        "best_top_modules": blank(best and best.top_modules),
+        "best_levels": blank(best and best.levels),
+        "best_relative_savings_pct": blank(best and best.relative_savings_pct),
+        "avg_infomap_time_s": statistics.mean(times) if times else "",
+    }
 
 
 def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path, timeout_s: float) -> TrialOutcome:
@@ -347,12 +453,15 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
     # would block Infomap forever.
     stderr_path = out_dir / "stderr.txt"
     cwd = dataset.network_path.parent
+    env = None
+    if os.name == "nt" and MSYS2_UCRT64_BIN.is_dir():
+        env = {**os.environ, "PATH": f"{MSYS2_UCRT64_BIN}{os.pathsep}{os.environ.get('PATH', '')}"}
     start = time.perf_counter()
     timed_out = False
     try:
         with open(stderr_path, "w", encoding="utf-8") as stderr_file:
             if psutil is not None:
-                proc = psutil.Popen(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file)
+                proc = psutil.Popen(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr_file)
                 peak_rss = 0
                 while proc.poll() is None:
                     if time.perf_counter() - start > timeout_s:
@@ -372,7 +481,7 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
             else:
                 try:
                     result = subprocess.run(
-                        args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=stderr_file, timeout=timeout_s
+                        args, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr_file, timeout=timeout_s
                     )
                     returncode = result.returncode
                 except subprocess.TimeoutExpired:
@@ -390,13 +499,13 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
 
     tree_path = out_dir / f"{dataset.network_path.stem}.tree"
     try:
-        codelength, _num_modules = parse_tree_header(tree_path)
+        header = parse_tree_header(tree_path)
     except (FileNotFoundError, RuntimeError) as exc:
         return TrialOutcome(runtime_s=runtime_s, error=str(exc))
     finally:
         tree_path.unlink(missing_ok=True)
 
-    return TrialOutcome(codelength=codelength, runtime_s=runtime_s, peak_rss_mb=peak_rss_mb)
+    return TrialOutcome(runtime_s=runtime_s, peak_rss_mb=peak_rss_mb, **header)
 
 
 def trial_seed(dataset: DatasetInfo, version: str, trial: int) -> int:
@@ -408,6 +517,7 @@ def trial_seed(dataset: DatasetInfo, version: str, trial: int) -> int:
 
 def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num_trials: int, timeout_s: float) -> dict:
     codelengths, runtimes, peak_rss = [], [], []
+    successful: list[TrialOutcome] = []
     errors = []
     for trial in range(num_trials):
         seed = trial_seed(dataset, version, trial)
@@ -419,6 +529,7 @@ def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num
             if outcome.error.startswith("timeout"):
                 break  # the remaining trials would time out as well
             continue
+        successful.append(outcome)
         codelengths.append(outcome.codelength)
         runtimes.append(outcome.runtime_s)
         if outcome.peak_rss_mb is not None:
@@ -439,6 +550,7 @@ def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num
         "std_codelength": statistics.pstdev(codelengths) if len(codelengths) > 1 else (0.0 if codelengths else ""),
         "avg_runtime_s": statistics.mean(runtimes) if runtimes else "",
         "avg_peak_ram_mb": statistics.mean(peak_rss) if peak_rss else "",
+        **best_trial_columns(successful),
         "errors": " | ".join(errors),
     }
 
@@ -489,6 +601,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-nodes", type=int, default=MAX_NODES)
     parser.add_argument("--max-edges", type=int, default=MAX_EDGES)
     parser.add_argument("--trials", type=int, default=NUM_TRIALS)
+    parser.add_argument(
+        "--per-source",
+        type=int,
+        default=None,
+        help="at most this many networks per source, smallest first (default: all)",
+    )
     parser.add_argument("--timeout", type=float, default=INFOMAP_TIMEOUT_S, help="seconds per Infomap run")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_CSV)
     parser.add_argument(
@@ -537,7 +655,11 @@ def main() -> None:
                 edges = getattr(dataset, "edges", None)
                 print(f"  {dataset.name}: nodes={nodes}, edges={edges}")
             total += len(candidates)
-        print(f"\n{total} networks would run.")
+        if args.per_source is None:
+            print(f"\n{total} networks would run.")
+        else:
+            print(f"\n{total} candidates; with --per-source {args.per_source} at most "
+                  f"{args.per_source} per source run (the smallest that pass all checks).")
         return
 
     binaries = discover_binaries()
@@ -549,6 +671,17 @@ def main() -> None:
 
     if args.no_resume and args.output.exists():
         args.output.unlink()
+    # Appending rows to a CSV with another column layout (e.g. results from
+    # before the best_* columns were added) would put values under the wrong
+    # headers, so refuse instead of resuming into it.
+    if args.output.exists() and args.output.stat().st_size > 0:
+        with open(args.output, newline="", encoding="utf-8") as f:
+            header = next(csv.reader(f), [])
+        if header != FIELDNAMES:
+            sys.exit(
+                f"{args.output} has a different column layout (written by an older version "
+                "of this script); pass a new --output file name"
+            )
     done = completed_rows(args.output, source_names)
     if done:
         print(f"Resuming: {len(done)} rows already in {args.output}")
@@ -564,9 +697,13 @@ def main() -> None:
             module = SOURCES[source_name]
             candidates = select_candidates(source_name, module, args)
             print(f"\n=== {source_name}: {len(candidates)} candidate networks ===")
+            used = 0  # networks benchmarked from this source, earlier runs included
             for dataset in candidates:
+                if args.per_source is not None and used >= args.per_source:
+                    break
                 pending = [(v, p) for v, p in binaries if (source_name, dataset.name, v) not in done]
                 if not pending:
+                    used += 1
                     continue
 
                 try:
@@ -586,6 +723,7 @@ def main() -> None:
                     )
                     continue
 
+                used += 1
                 print(f"  {info.name}: {info.nodes} nodes, {info.edges} edges")
                 for version, binary_path in pending:
                     print(f"    running {binary_path.name} x{args.trials} trials...")
