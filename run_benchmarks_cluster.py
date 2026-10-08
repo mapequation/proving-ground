@@ -97,6 +97,7 @@ UNKNOWN_SIZE_ALLOWLIST = [
 # fine; skipped before downloading. "<source>/<name>": reason.
 KNOWN_NON_NETWORKS = {
     "snap/memetracker9": "MemeTracker quote dump (multi-GB text), catalog says 96 nodes",
+    "snap/amazon-meta": "Amazon product metadata text (Id:/title:/... lines), not an edge list",
 }
 
 # While converting, reading stops once a network has far more nodes than its
