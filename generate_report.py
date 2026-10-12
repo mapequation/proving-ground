@@ -58,11 +58,11 @@ FEATURE_LABELS = {
 FEATURE_SKIP = {"source", "dataset", "domain", "domain_all", "directed", "nodes", "edges", "density",
                 "path_samples", "compute_seconds", "errors"}
 
-# "Who wins where" diverging scale: orange = version A better, violet = B
-# better, grey = equal. Slots 2 and 7 of references/palette.md; validated as a
-# pair (CVD dE 29.5 light / 26.0 dark). Light orange is 2.78:1 on the chart
-# surface, so the tooltip, legend counts and table carry the values too. The
-# greys keep >= 3.7:1 so "equal" points stay visible.
+# "Who wins where" categories: orange = version A better, violet = B better,
+# grey = tie (identical codelength). Slots 2 and 7 of references/palette.md;
+# validated as a pair (CVD dE 29.5 light / 26.0 dark). Light orange is 2.78:1
+# on the chart surface, so the tooltip, legend counts and table carry the
+# values too. The greys keep >= 3.7:1 so tie points stay visible.
 WIN_COLORS = {"a": ("#eb6834", "#d95926"), "b": ("#4a3aa7", "#9085e9"), "tie": ("#76746f", "#7d7b76")}
 
 
@@ -337,8 +337,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     color: var(--text-secondary);
     margin: 0 0 0.6rem;
   }}
-  #source-filter {{ display: flex; flex-direction: column; gap: 0.4rem; }}
-  #source-filter label {{ cursor: pointer; display: flex; align-items: center; gap: 0.45rem; }}
+  #source-filter, #direction-filter {{ display: flex; flex-direction: column; gap: 0.4rem; }}
+  #source-filter label, #direction-filter label {{ cursor: pointer; display: flex; align-items: center; gap: 0.45rem; }}
   .swatch {{
     width: 0.8rem;
     height: 0.8rem;
@@ -411,20 +411,39 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .winmap-controls label {{ display: flex; align-items: center; gap: 0.35rem; }}
   .winmap-controls select {{ max-width: 24rem; }}
   .win-vs {{ font-weight: 600; }}
-  .win-legend {{
-    display: grid;
-    grid-template-columns: auto minmax(8rem, 22rem) auto;
-    justify-content: center;
+  .axis-ctl {{
+    display: flex;
     align-items: center;
-    gap: 0.4rem 0.8rem;
+    gap: 0.35rem;
+    font-size: 0.8rem;
+  }}
+  .axis-ctl-y {{ margin-bottom: 0.25rem; }}
+  .axis-ctl-x {{ justify-content: center; margin-top: 0.15rem; }}
+  .axis-select {{
+    font-size: 0.8rem;
+    max-width: 16rem;
+    padding: 0.1rem 0.3rem;
+    color: var(--text-primary);
+    background: var(--surface-1);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    cursor: pointer;
+  }}
+  .axis-select option, .axis-select optgroup {{ background: var(--surface-1); color: var(--text-primary); }}
+  .axis-scale {{ font-size: 0.8rem; padding: 0.1rem 0.2rem; color: var(--text-secondary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 5px; cursor: pointer; }}
+  .win-legend {{
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.4rem 1.4rem;
     margin-top: 0.6rem;
     font-size: 0.85rem;
   }}
-  .win-side {{ white-space: nowrap; color: var(--text-secondary); }}
-  .win-side b {{ color: var(--text-primary); font-weight: 600; }}
-  .win-bar {{ display: block; height: 0.65rem; border-radius: 3px; }}
-  .win-ticks {{ display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--text-secondary); margin-top: 0.15rem; }}
+  .win-item {{ display: flex; align-items: center; gap: 0.4rem; white-space: nowrap; color: var(--text-secondary); }}
+  .win-item b {{ color: var(--text-primary); font-weight: 600; }}
+  .win-swatch {{ width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; }}
   .win-note {{ grid-column: 1 / -1; margin: 0.2rem 0 0; font-size: 0.78rem; color: var(--text-secondary); text-align: center; }}
+  .win-note-shared {{ margin: 0; }}
   .summary {{
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
@@ -553,13 +572,13 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
             <span><b>Colour</b> = source, <b>marker shape</b> = Infomap version.</span>
             <span>Hollow marker: some trials failed. &times; at the bottom: all trials failed.</span>
             <span>Runtime and RAM start on a log scale (switch per chart).</span>
-            <span><b>Who wins where:</b> each network placed by two chosen properties, orange = A better, violet = B better, grey = equal within the trial spread.</span>
+            <span><b>Who wins where:</b> each network placed by two chosen properties, orange = A better, violet = B better, grey = identical codelength; click the axis titles to choose what is shown and its scale (linear, log, or symlog, which also shows zero and negative values); <i>Split by</i> draws one map per directed/undirected or domain.</span>
           </span>
         </span>
         <span class="help-section">
           <strong>Exploring</strong>
           <span class="help-list">
-            <span><b>Panel:</b> filter sources, find a network, limit sizes, group and order.</span>
+            <span><b>Panel:</b> filter sources and directed/undirected, find a network, limit sizes, group and order.</span>
             <span><b>Zoom:</b> drag a rectangle, Ctrl + scroll, Shift + drag to pan, <i>Reset</i>.</span>
             <span><b>Select:</b> click a point (highlighted everywhere), double-click to jump to
             the table, Esc to clear.</span>
@@ -577,6 +596,10 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         <h3>Source</h3>
         <div id="source-filter"></div>
         <p id="visible-count" class="count-line"></p>
+      </div>
+      <div class="panel-section">
+        <h3>Direction</h3>
+        <div id="direction-filter"></div>
       </div>
       <div class="panel-section">
         <h3>Find network</h3>
@@ -671,6 +694,7 @@ const TIE_TOLERANCE = 1e-6;
 
 const charts = [];
 const selectedSources = new Set(CHART_DATA.sources || []);
+const selectedDirections = new Set(["directed", "undirected"]);
 let highlightedSource = null;
 let selectedNetwork = null;
 const logScale = {{ avg_runtime_s: true, avg_peak_ram_mb: true }};
@@ -897,6 +921,36 @@ function inSizeRange(label) {{
 
 // ------------------------------------------------------------------- panels
 
+function directionOf(label) {{
+  return CHART_DATA.info[label].directed ? "directed" : "undirected";
+}}
+
+// Directed / undirected checkboxes; like the source filter, they apply to
+// every chart, the summary, the search and the table.
+function renderDirectionFilter() {{
+  const bar = document.getElementById("direction-filter");
+  const counts = {{ directed: 0, undirected: 0 }};
+  for (const label of CHART_DATA.datasets) counts[directionOf(label)]++;
+  bar.innerHTML = "";
+  for (const direction of ["directed", "undirected"]) {{
+    const label = document.createElement("label");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = selectedDirections.has(direction);
+    box.addEventListener("change", () => {{
+      box.checked ? selectedDirections.add(direction) : selectedDirections.delete(direction);
+      applyFilter();
+    }});
+    const name = document.createElement("span");
+    name.textContent = direction;
+    const count = document.createElement("span");
+    count.className = "count";
+    count.textContent = counts[direction];
+    label.append(box, name, count);
+    bar.appendChild(label);
+  }}
+}}
+
 function renderFilter() {{
   const bar = document.getElementById("source-filter");
   if (!CHART_DATA.sources || !CHART_DATA.sources.length) {{
@@ -1017,7 +1071,7 @@ function orderedDatasets() {{
   const asc = document.getElementById("sort-dir").dataset.dir === "asc";
   return CHART_DATA.datasets
     .map((label, i) => [label, i, sortValue(label, i), groupRank(label)])
-    .filter(([label]) => selectedSources.has(sourceOf(label)) && inSizeRange(label))
+    .filter(([label]) => selectedSources.has(sourceOf(label)) && selectedDirections.has(directionOf(label)) && inSizeRange(label))
     .sort((a, b) => {{
       if (a[3] !== b[3]) return a[3] - b[3];
       if (a[2] == null) return b[2] == null ? a[1] - b[1] : 1;
@@ -1129,6 +1183,10 @@ function logTick(v) {{
 // Saves the chart as shown (zoom and filters included) on the page
 // background, with its title drawn above it.
 function exportPng(chart, title) {{
+  // Axis titles replaced on the page by dropdowns are drawn for the export.
+  const hidden = chart.$exportAxisTitles ? ["x", "y"] : [];
+  hidden.forEach((a) => (chart.options.scales[a].title.display = true));
+  if (hidden.length) chart.update("none");
   const ratio = chart.currentDevicePixelRatio || window.devicePixelRatio || 1;
   const pad = Math.round(40 * ratio);
   const out = document.createElement("canvas");
@@ -1142,6 +1200,8 @@ function exportPng(chart, title) {{
   ctx.textBaseline = "middle";
   ctx.fillText(title, Math.round(12 * ratio), pad / 2);
   ctx.drawImage(chart.canvas, 0, pad);
+  hidden.forEach((a) => (chart.options.scales[a].title.display = false));
+  if (hidden.length) chart.update("none");
   const link = document.createElement("a");
   link.download = `${{title.split(" (")[0].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}}.png`;
   link.href = out.toDataURL("image/png");
@@ -1682,10 +1742,11 @@ function buildScalingChart(box, metric, title, keep) {{
 
 // ---------------------------------------------------------- who wins where
 
-// 2D map: each network placed by two chosen properties and coloured by the
-// relative codelength difference between versions A and B (diverging:
-// orange = A better, violet = B better, grey = equal within the trial spread).
-const winState = {{ a: null, b: null, basis: "min", x: "net:edges", xlog: true, y: "net:density", ylog: true }};
+// 2D map: each network placed by two chosen properties and coloured by which
+// of versions A and B found the lower codelength (orange = A, violet = B,
+// grey = identical codelength).
+// xscale / yscale: "linear", "log", "symlog", or null for the quantity's default.
+const winState = {{ a: null, b: null, basis: "min", x: "net:edges", xscale: null, y: "net:density", yscale: null, split: "none" }};
 
 // Every quantity that can go on an axis: [key, group, label, get(label, i)].
 function axisOptions() {{
@@ -1724,19 +1785,18 @@ function winValues(i) {{
   const b = pick(B);
   if (a == null || b == null) return null;
   const diff = a - b;  // > 0: B found a lower (better) codelength
-  const noise = Math.max(CHART_DATA.spread.std[A][i] || 0, CHART_DATA.spread.std[B][i] || 0, TIE_TOLERANCE);
-  return {{ a, b, diff, rel: a ? (100 * diff) / a : 0, neutral: Math.abs(diff) <= noise }};
+  // Tie only for identical codelengths (up to rounding), as in the summary.
+  return {{ a, b, diff, rel: a ? (100 * diff) / a : 0, neutral: Math.abs(diff) < TIE_TOLERANCE }};
 }}
 
-function hexToRgb(hex) {{
-  const n = parseInt(hex.replace("#", "").slice(0, 6), 16);
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}}
-
-// Linear mix of two hex colours (t = 0 gives `from`, 1 gives `to`).
-function mixHex(from, to, t) {{
-  const [a, b] = [hexToRgb(from), hexToRgb(to)];
-  return "#" + a.map((x, k) => Math.round(x + (b[k] - x) * t).toString(16).padStart(2, "0")).join("");
+// Dropdown of every axis quantity, grouped, with *current* selected.
+function axisSelectHtml(current) {{
+  const groups = new Map();
+  for (const [key, group, label] of axisOptions()) {{
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(`<option value="${{key}}" ${{key === current ? "selected" : ""}}>${{label}}</option>`);
+  }}
+  return `<select class="axis-select">${{[...groups].map(([g, o]) => `<optgroup label="${{g}}">${{o.join("")}}</optgroup>`).join("")}}</select>`;
 }}
 
 function renderWinControls() {{
@@ -1751,15 +1811,7 @@ function renderWinControls() {{
 
   const versionSelect = (id, current) =>
     `<select id="${{id}}">${{versions.map((v) => `<option value="${{v}}" ${{v === current ? "selected" : ""}}>Infomap ${{v}}</option>`).join("")}}</select>`;
-  const axisSelect = (id, current) => {{
-    const groups = new Map();
-    for (const [key, group, label] of axisOptions()) {{
-      if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push(`<option value="${{key}}" ${{key === current ? "selected" : ""}}>${{label}}</option>`);
-    }}
-    return `<select id="${{id}}">${{[...groups].map(([g, o]) => `<optgroup label="${{g}}">${{o.join("")}}</optgroup>`).join("")}}</select>`;
-  }};
-
+  const hasDomains = Object.values(CHART_DATA.features || {{}}).some((f) => f.domain);
   box.innerHTML = `
     <label>A ${{versionSelect("win-a", winState.a)}}</label>
     <span class="win-vs">vs</span>
@@ -1769,10 +1821,12 @@ function renderWinControls() {{
         <option value="min" ${{winState.basis === "min" ? "selected" : ""}}>min codelength (best of the trials)</option>
         <option value="avg" ${{winState.basis === "avg" ? "selected" : ""}}>avg codelength (typical run)</option>
       </select></label>
-    <label>X ${{axisSelect("win-x", winState.x)}}</label>
-    <label class="log-switch"><input id="win-xlog" type="checkbox" ${{winState.xlog ? "checked" : ""}} /> log</label>
-    <label>Y ${{axisSelect("win-y", winState.y)}}</label>
-    <label class="log-switch"><input id="win-ylog" type="checkbox" ${{winState.ylog ? "checked" : ""}} /> log</label>`;
+    <label>Split by
+      <select id="win-split">
+        <option value="none" ${{winState.split === "none" ? "selected" : ""}}>none (one map)</option>
+        <option value="directed" ${{winState.split === "directed" ? "selected" : ""}}>directed / undirected</option>
+        <option value="domain" ${{winState.split === "domain" ? "selected" : ""}} ${{hasDomains ? "" : "disabled"}}>domain${{hasDomains ? "" : " (needs --features)"}}</option>
+      </select></label>`;
 
   const bind = (id, key, prop = "value") =>
     document.getElementById(id).addEventListener("change", (e) => {{
@@ -1782,13 +1836,83 @@ function renderWinControls() {{
   bind("win-a", "a");
   bind("win-b", "b");
   bind("win-basis", "basis");
-  bind("win-x", "x");
-  bind("win-y", "y");
-  bind("win-xlog", "xlog", "checked");
-  bind("win-ylog", "ylog", "checked");
+  bind("win-split", "split");
 }}
 
-// Rebuilds only the 2D map (its controls changed); the other charts stay.
+// Axis scales of the map: "linear", "log", or "symlog" -- a symmetric log
+// scale that is linear within ±c of zero and logarithmic beyond, keeping the
+// sign, so zero and negative values can be drawn on a log-like axis.
+function symlog(v, c) {{
+  return Math.sign(v) * Math.log10(1 + Math.abs(v) / c);
+}}
+
+function symexp(t, c) {{
+  return Math.sign(t) * c * (10 ** Math.abs(t) - 1);
+}}
+
+// Width of the linear part: the power of ten at about the 5th percentile of
+// the non-zero magnitudes, so nearly all values fall in the log part.
+function symlogConstant(values) {{
+  const mags = values.map(Math.abs).filter((v) => v > 0).sort((a, b) => a - b);
+  if (!mags.length) return 1;
+  return 10 ** Math.floor(Math.log10(mags[Math.floor(0.05 * (mags.length - 1))]));
+}}
+
+// Default scale for a quantity: log for skewed positive values, symlog for
+// skewed values that include zero or negatives, linear otherwise. Skewed:
+// the largest magnitude is over 20 times the median non-zero magnitude.
+function defaultScale(values) {{
+  const mags = values.map(Math.abs).filter((v) => v > 0).sort((a, b) => a - b);
+  if (mags.length < 2) return "linear";
+  if (mags[mags.length - 1] / mags[Math.floor((mags.length - 1) / 2)] <= 20) return "linear";
+  return values.every((v) => v > 0) ? "log" : "symlog";
+}}
+
+// Tick positions for a symlog axis between the (transformed) bounds: 0 and
+// ±c·10^k, with 2 and 5 multiples added when that gives too few ticks.
+function symlogTicks(minT, maxT, c) {{
+  const top = Math.max(Math.abs(symexp(minT, c)), Math.abs(symexp(maxT, c)));
+  const make = (mults) => {{
+    const out = [0];
+    for (let p = c; p <= top * 1.0001; p *= 10) {{
+      for (const m of mults) {{
+        if (p * m <= top * 1.0001) out.push(p * m, -p * m);
+      }}
+    }}
+    return out.filter((v) => {{
+      const t = symlog(v, c);
+      return t >= minT - 1e-9 && t <= maxT + 1e-9;
+    }}).sort((a, b) => a - b);
+  }};
+  const ticks = make([1]);
+  return ticks.length >= 4 ? ticks : make([1, 2, 5]);
+}}
+
+function tickLabel(v) {{
+  if (Math.abs(v) < 1e-12) return "0";
+  const sign = v < 0 ? "−" : "";
+  return Math.abs(v) >= 1000 ? sign + formatCount(Math.abs(v)) : sign + `${{+Math.abs(v).toPrecision(2)}}`;
+}}
+
+// The axis control that triggered a redraw ({{axis, which, map}}); focus goes
+// back to it afterwards, so arrow keys keep stepping through its list.
+let winFocus = null;
+
+function rememberWinFocus(el, axis, which) {{
+  const boxes = [...document.querySelectorAll("#winmap-charts .chart-box")];
+  winFocus = {{ axis, which, map: Math.max(0, boxes.indexOf(el.closest(".chart-box"))) }};
+}}
+
+function restoreWinFocus() {{
+  if (!winFocus) return;
+  const {{ axis, which, map }} = winFocus;
+  winFocus = null;
+  const controls = document.querySelectorAll(`#winmap-charts .axis-ctl-${{axis}}`);
+  const ctl = controls[Math.min(map, controls.length - 1)];
+  ctl?.querySelectorAll("select")[which === "scale" ? 1 : 0]?.focus({{ preventScroll: true }});
+}}
+
+// Rebuilds only the 2D map(s) (their controls changed); the other charts stay.
 function renderWinMap() {{
   const container = document.getElementById("winmap-charts");
   for (const c of [...charts]) {{
@@ -1804,45 +1928,119 @@ function renderWinMap() {{
     container.innerHTML = '<p class="empty">Choose two different versions for A and B.</p>';
     return;
   }}
-  buildWinMap(addBox(container, true), keep);
-}}
 
-function buildWinMap(box, keep) {{
-  const {{ ink, primary, surface, border }} = palette();
-  const {{ a: A, b: B }} = winState;
-  const title = `Who wins where: Infomap ${{A}} vs ${{B}}`;
-  const canvas = chartFrame(box, title, null);
   const [, , xLabel, getX] = axisOption(winState.x);
   const [, , yLabel, getY] = axisOption(winState.y);
-
-  const points = [];
-  let hidden = 0;
+  const rows = [];
+  let missing = 0;  // no value for an axis (e.g. assortativity of a regular graph)
   for (const [label, i] of keep) {{
     const w = winValues(i);
     const x = getX(label, i);
     const y = getY(label, i);
-    if (!w || x == null || y == null || Number.isNaN(+x) || Number.isNaN(+y)) continue;
-    if ((winState.xlog && !(x > 0)) || (winState.ylog && !(y > 0))) {{
+    if (!w) continue;
+    if (x == null || y == null || !Number.isFinite(+x) || !Number.isFinite(+y)) {{
+      missing++;
+      continue;
+    }}
+    rows.push({{ rx: +x, ry: +y, label, i, ...w }});
+  }}
+  if (!rows.length) {{
+    container.innerHTML = '<p class="empty">No network has values for both axes.</p>';
+    return;
+  }}
+
+  // Scale per axis: the user's choice, or the default for the quantity.
+  const axisSetup = (key, label, values) => {{
+    const scale = winState[key + "scale"] || defaultScale(values);
+    return {{ key, label, scale, c: scale === "symlog" ? symlogConstant(values) : null }};
+  }};
+  const ax = axisSetup("x", xLabel, rows.map((r) => r.rx));
+  const ay = axisSetup("y", yLabel, rows.map((r) => r.ry));
+  const place = (v, a) => (a.scale === "symlog" ? symlog(v, a.c) : v);
+
+  // Only a plain log axis has to leave out values <= 0.
+  const points = [];
+  let hidden = 0;
+  for (const r of rows) {{
+    if ((ax.scale === "log" && !(r.rx > 0)) || (ay.scale === "log" && !(r.ry > 0))) {{
       hidden++;
       continue;
     }}
-    points.push({{ x: +x, y: +y, label, i, ...w }});
+    points.push({{ ...r, x: place(r.rx, ax), y: place(r.ry, ay) }});
+  }}
+  if (!points.length) {{
+    // Every network has a value <= 0 on a log axis: switch that axis to
+    // symlog rather than showing an empty map without its axis controls.
+    if (ax.scale === "log") winState.xscale = "symlog";
+    if (ay.scale === "log") winState.yscale = "symlog";
+    renderWinMap();
+    return;
   }}
 
-  // Colour scale capped at the 95th percentile of the non-equal differences,
-  // so a few extreme networks do not wash everything else out to grey.
-  const mags = points.filter((p) => !p.neutral).map((p) => Math.abs(p.rel)).sort((m, n) => m - n);
-  const cap = mags.length ? Math.max(mags[Math.floor(0.95 * (mags.length - 1))], 0.01) : 1;
-  const capText = cap >= 10 ? cap.toFixed(0) : cap >= 1 ? cap.toFixed(1) : cap.toPrecision(2);
+  // Shared by every map of a split, so the maps can be compared directly.
+  const range = (values, a) => {{
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    if (a.scale === "log") return [lo / 1.25, hi * 1.25];
+    const pad = (hi - lo) * 0.04 || Math.abs(hi) * 0.1 || 1;
+    // Quantities that cannot be negative do not get an axis below zero.
+    return [lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi + pad];
+  }};
+  ax.range = range(points.map((p) => p.x), ax);
+  ay.range = range(points.map((p) => p.y), ay);
+  const shared = {{ ax, ay, hidden, total: points.length }};
+
+  const groups = winGroups(points);
+  for (const [name, test] of groups) {{
+    const subset = points.filter(test);
+    if (subset.length) buildWinMap(addBox(container, groups.length === 1), subset, shared, name);
+  }}
+  // One explanation for all maps, below them, so the maps stay the same size.
+  const symNote = [ax, ay]
+    .filter((a) => a.scale === "symlog")
+    .map((a) => `${{a.key.toUpperCase()}} symlog: linear within ±${{tickLabel(a.c)}} of zero, logarithmic beyond`)
+    .join("; ");
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  note.innerHTML = `Better = lower ${{winState.basis}} codelength: orange = Infomap ${{winState.a}} better,
+    violet = Infomap ${{winState.b}} better, grey = identical codelength (difference below ${{TIE_TOLERANCE}} bits).
+    The size of each difference is in the tooltip.${{groups.length > 1 ? " Every map uses the same axes." : ""}}
+    ${{symNote ? symNote + "." : ""}}
+    ${{shared.total}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis — choose symlog to show them)` : ""}}${{missing ? `; ${{missing}} without a value for ${{missing === 1 ? "this" : "these"}} ${{[...new Set([ax.label, ay.label])].length > 1 ? "axes" : "axis"}}` : ""}}.`;
+  container.appendChild(note);
+  restoreWinFocus();
+}}
+
+// The maps for "Split by": [title or null, membership test], largest group first.
+function winGroups(points) {{
+  if (winState.split === "directed") {{
+    return [
+      ["Directed", (p) => CHART_DATA.info[p.label].directed],
+      ["Undirected", (p) => !CHART_DATA.info[p.label].directed],
+    ];
+  }}
+  if (winState.split === "domain") {{
+    const domainOf = (p) => (CHART_DATA.features[p.label] || {{}}).domain || "unknown";
+    const sizes = new Map();
+    for (const p of points) sizes.set(domainOf(p), (sizes.get(domainOf(p)) || 0) + 1);
+    return [...sizes.keys()]
+      .sort((a, b) => sizes.get(b) - sizes.get(a) || a.localeCompare(b))
+      .map((name) => [name, (p) => domainOf(p) === name]);
+  }}
+  return [[null, () => true]];
+}}
+
+function buildWinMap(box, points, shared, group) {{
+  const {{ ink, primary, surface, border }} = palette();
+  const {{ a: A, b: B }} = winState;
+  const {{ ax, ay }} = shared;
+  const title = group ? `${{group}} (${{points.length}})` : `Who wins where: Infomap ${{A}} vs ${{B}}`;
+  const canvas = chartFrame(box, title, null);
+
   const colA = cssVar("--win-a");
   const colB = cssVar("--win-b");
   const colTie = cssVar("--win-tie");
-  const colorOf = (p) => {{
-    if (p.neutral) return colTie;
-    // Square root: small but real wins already get a clear colour; grey stays for "equal".
-    const t = Math.sqrt(Math.min(Math.abs(p.rel) / cap, 1));
-    return mixHex(colTie, p.rel > 0 ? colB : colA, 0.55 + 0.45 * t);
-  }};
+  const colorOf = (p) => (p.neutral ? colTie : p.rel > 0 ? colB : colA);
   const counts = {{
     a: points.filter((p) => !p.neutral && p.rel < 0).length,
     b: points.filter((p) => !p.neutral && p.rel > 0).length,
@@ -1850,6 +2048,56 @@ function buildWinMap(box, keep) {{
   }};
 
   const faded = (p) => highlightedSource && sourceOf(p.label) !== highlightedSource;
+  const axis = (a) => {{
+    const [min, max] = a.range;
+    const base = {{
+      grid: {{ color: border }},
+      // Off on screen, where the axis dropdowns name the axes; exportPng draws it.
+      title: {{ display: false, text: `${{a.label}}${{a.scale === "linear" ? "" : ` (${{a.scale}})`}}`, color: ink }},
+    }};
+    if (a.scale === "log") {{
+      return {{ ...base, type: "logarithmic", min, max, ticks: {{ color: ink, callback: logTick, autoSkip: false }} }};
+    }}
+    if (a.scale === "symlog") {{
+      // A linear axis over the transformed values, with ticks at round real
+      // values (0, ±c, ±10c, ...) labelled with those real values.
+      return {{
+        ...base,
+        type: "linear",
+        min,
+        max,
+        afterBuildTicks: (scale) => {{
+          scale.ticks = symlogTicks(scale.min, scale.max, a.c).map((v) => ({{ value: symlog(v, a.c) }}));
+        }},
+        ticks: {{ color: ink, autoSkip: false, callback: (t) => tickLabel(symexp(t, a.c)) }},
+      }};
+    }}
+    // Same range in every map of a split; linear axes may round it outwards
+    // to clean tick values (identical rounding, so the maps still match).
+    return {{
+      ...base,
+      type: "linear",
+      suggestedMin: min,
+      suggestedMax: max,
+      // Plain numbers with a decimal point (not the browser's locale format).
+      ticks: {{ color: ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }},
+    }};
+  }};
+  // Keeps the axis dropdowns aligned with the plot area when the chart resizes:
+  // Y just above the y-axis, X centred under the plot.
+  const placeAxisControls = {{
+    id: "placeAxisControls",
+    afterLayout(c) {{
+      const wrap = c.canvas.parentElement;
+      const y = wrap.previousElementSibling;
+      const x = wrap.nextElementSibling;
+      if (y?.classList.contains("axis-ctl-y")) y.style.marginLeft = `${{Math.max(0, c.chartArea.left - 40)}}px`;
+      if (x?.classList.contains("axis-ctl-x")) {{
+        x.style.paddingLeft = `${{c.chartArea.left}}px`;
+        x.style.paddingRight = `${{c.width - c.chartArea.right}}px`;
+      }}
+    }},
+  }};
   const chart = new Chart(canvas, {{
     type: "scatter",
     data: {{
@@ -1863,6 +2111,7 @@ function buildWinMap(box, keep) {{
         pointBorderWidth: (ctx) => (ctx.raw?.label === selectedNetwork ? 2.5 : 0.75),
       }}],
     }},
+    plugins: [placeAxisControls],
     options: {{
       responsive: true,
       maintainAspectRatio: false,
@@ -1874,16 +2123,18 @@ function buildWinMap(box, keep) {{
           callbacks: {{
             title: (items) => (items.length ? items[0].raw.label : ""),
             afterTitle: (items) => {{
-              const d = items.length ? (CHART_DATA.features[items[0].raw.label] || {{}}).domain : "";
-              return d ? `domain: ${{d}}` : "";
+              if (!items.length) return "";
+              const d = (CHART_DATA.features[items[0].raw.label] || {{}}).domain;
+              const dir = CHART_DATA.info[items[0].raw.label].directed ? "directed" : "undirected";
+              return d ? `${{dir}} · domain: ${{d}}` : dir;
             }},
             label: (item) => {{
               const p = item.raw;
-              const verdict = p.neutral ? "equal (within trial spread)" : `Infomap ${{p.rel > 0 ? B : A}} better`;
+              const verdict = p.neutral ? "tie (identical codelength)" : `Infomap ${{p.rel > 0 ? B : A}} better`;
               return [
                 `Infomap ${{A}}: ${{formatValue(p.a)}} bits · Infomap ${{B}}: ${{formatValue(p.b)}} bits`,
                 `A − B: ${{formatDiff(p.diff)}} bits (${{p.rel >= 0 ? "+" : "−"}}${{Math.abs(p.rel).toFixed(2)}}%) → ${{verdict}}`,
-                `${{xLabel}}: ${{formatValue(p.x)}} · ${{yLabel}}: ${{formatValue(p.y)}}`,
+                `${{ax.label}}: ${{formatValue(p.rx)}} · ${{ay.label}}: ${{formatValue(p.ry)}}`,
               ];
             }},
             labelColor: (item) => ({{ borderColor: surface, backgroundColor: colorOf(item.raw) }}),
@@ -1891,36 +2142,49 @@ function buildWinMap(box, keep) {{
         }},
         zoom: zoomOptions(),
       }},
-      scales: {{
-        x: {{
-          type: winState.xlog ? "logarithmic" : "linear",
-          grid: {{ color: border }},
-          ticks: {{ color: ink, ...(winState.xlog ? {{ callback: logTick, autoSkip: false }} : {{}}) }},
-          title: {{ display: true, text: `${{xLabel}}${{winState.xlog ? " (log)" : ""}}`, color: ink }},
-        }},
-        y: {{
-          type: winState.ylog ? "logarithmic" : "linear",
-          grid: {{ color: border }},
-          ticks: {{ color: ink, ...(winState.ylog ? {{ callback: logTick, autoSkip: false }} : {{}}) }},
-          title: {{ display: true, text: `${{yLabel}}${{winState.ylog ? " (log)" : ""}}`, color: ink }},
-        }},
-      }},
+      scales: {{ x: axis(ax), y: axis(ay) }},
     }},
   }});
 
-  // Legend: the diverging scale with counts, plus what is not shown.
+  // Axis dropdowns, outside the canvas so they never cover its tooltip: Y
+  // above the plot, X below it, each with its scale. Every map of a split
+  // shares the axes, so a change redraws all of them.
+  chart.$exportAxisTitles = true;
+  const wrap = canvas.parentElement;
+  for (const [a, cls] of [[ax, "axis-ctl-x"], [ay, "axis-ctl-y"]]) {{
+    const ctl = document.createElement("span");
+    ctl.className = `axis-ctl ${{cls}}`;
+    const scaleOptions = ["linear", "log", "symlog"]
+      .map((s) => `<option value="${{s}}" ${{s === a.scale ? "selected" : ""}}>${{s}}</option>`)
+      .join("");
+    ctl.innerHTML = `${{axisSelectHtml(winState[a.key])}}<select class="axis-scale">${{scaleOptions}}</select>`;
+    const [quantity, scale] = ctl.querySelectorAll("select");
+    quantity.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis`);
+    scale.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis scale`);
+    quantity.addEventListener("change", (e) => {{
+      winState[a.key] = e.target.value;
+      winState[a.key + "scale"] = null;  // the new quantity starts on its default scale
+      rememberWinFocus(e.target, a.key, "quantity");
+      renderWinMap();
+    }});
+    scale.addEventListener("change", (e) => {{
+      winState[a.key + "scale"] = e.target.value;
+      rememberWinFocus(e.target, a.key, "scale");
+      renderWinMap();
+    }});
+    if (a.key === "y") wrap.before(ctl);
+    else wrap.after(ctl);
+  }}
+  placeAxisControls.afterLayout(chart);
+
+  // Legend: the three categories with this map's counts (the explanation is
+  // shared, below all maps).
   const legend = document.createElement("div");
   legend.className = "win-legend";
-  legend.innerHTML = `
-    <span class="win-side"><b>Infomap ${{A}} better</b> · ${{counts.a}}</span>
-    <span class="win-scale">
-      <span class="win-bar" style="background: linear-gradient(90deg, ${{colA}}, ${{colTie}} 50%, ${{colB}})"></span>
-      <span class="win-ticks"><span>−${{capText}}%</span><span>equal · ${{counts.tie}}</span><span>+${{capText}}%</span></span>
-    </span>
-    <span class="win-side"><b>Infomap ${{B}} better</b> · ${{counts.b}}</span>
-    <p class="win-note">Colour: (A − B) / A of the ${{winState.basis}} codelength, capped at the 95th percentile (${{capText}}%).
-    Grey: difference within the trial spread (std) of either version.
-    ${{points.length}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis)` : ""}}.</p>`;
+  const item = (color, text, n) =>
+    `<span class="win-item"><span class="win-swatch" style="background:${{color}}"></span><b>${{text}}</b> · ${{n}}</span>`;
+  legend.innerHTML =
+    item(colA, `${{A}} better`, counts.a) + item(colTie, "tie", counts.tie) + item(colB, `${{B}} better`, counts.b);
   box.appendChild(legend);
 
   const labelAt = (e) => {{
@@ -2036,6 +2300,7 @@ document.getElementById("theme-toggle").addEventListener("click", () => {{
 }});
 
 renderFilter();
+renderDirectionFilter();
 renderSearch();
 renderSizeFilter();
 renderSortControls();
