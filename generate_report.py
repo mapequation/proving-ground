@@ -61,7 +61,7 @@ FEATURE_SKIP = {"source", "dataset", "domain", "domain_all", "directed", "nodes"
 # "Who wins where" categories: orange = version A better, violet = B better,
 # grey = tie (identical codelength). Slots 2 and 7 of references/palette.md;
 # validated as a pair (CVD dE 29.5 light / 26.0 dark). Light orange is 2.78:1
-# on the chart surface, so the tooltip, legend counts and table carry the
+# on the chart surface, so the tooltip and legend counts carry the
 # values too. The greys keep >= 3.7:1 so tie points stay visible.
 WIN_COLORS = {"a": ("#eb6834", "#d95926"), "b": ("#4a3aa7", "#9085e9"), "tie": ("#76746f", "#7d7b76")}
 
@@ -185,12 +185,6 @@ def build_chart_data(rows: list[dict], features: dict[str, dict] | None = None) 
 
 
 def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
-    fieldnames = list(rows[0].keys()) if rows else []
-    table_header = "".join(f"<th>{name}</th>" for name in fieldnames)
-    table_rows = "\n".join(
-        f'<tr data-source="{row["source"]}" data-label="{row["source"]}/{row["dataset"]}">' + "".join(f"<td>{row.get(name, '')}</td>" for name in fieldnames) + "</tr>"
-        for row in rows
-    )
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
     data_json = json.dumps(chart_data)
 
@@ -383,10 +377,9 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .option {{ display: flex; align-items: center; gap: 0.45rem; font-size: 0.9rem; cursor: pointer; }}
   .option + .option {{ margin-top: 0.4rem; }}
   .log-switch {{ display: flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; color: var(--text-secondary); cursor: pointer; }}
-  tbody tr.selected td {{ background: var(--border); font-weight: 600; }}
   .btn-row {{ display: flex; gap: 0.5rem; margin-top: 0.4rem; }}
   #sort-controls {{ display: flex; flex-direction: column; gap: 0.5rem; }}
-  #sort-key, #group-key, #ref-version {{ width: 100%; }}
+  #sort-key, #sort-dir, #group-key, #ref-version {{ width: 100%; }}
 
   .content {{ min-width: 0; }}
   .chart-grid {{
@@ -397,6 +390,37 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .section-title {{ font-size: 1.1rem; margin: 2rem 0 0.8rem; }}
   .section-note {{ font-size: 0.85rem; font-weight: 400; color: var(--text-secondary); margin-left: 0.4rem; }}
   .section-head {{ display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
+  .view-bar {{ display: flex; align-items: center; gap: 0.5rem; margin: 1.5rem 0 0; font-size: 0.95rem; font-weight: 600; }}
+  .view-bar select {{ font-weight: 400; min-width: 16rem; }}
+  #cmp-threshold {{ width: 5rem; font: inherit; padding: 0.2rem 0.4rem; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; }}
+  .view[hidden] {{ display: none; }}
+  [data-table][aria-pressed="true"] {{ background: var(--text-secondary); color: var(--surface-1); }}
+  .data-table {{ margin-top: 0.8rem; padding-top: 0.6rem; border-top: 1px solid var(--border); }}
+  .table-bar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.9rem; font-size: 0.85rem; color: var(--text-secondary); }}
+  .table-bar > span {{ margin-right: auto; }}
+  .table-bar label {{ display: flex; align-items: center; gap: 0.3rem; cursor: pointer; }}
+  .table-scroll {{ max-height: 22rem; overflow: auto; margin-top: 0.5rem; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-1); }}
+  .data-table table {{ border-collapse: collapse; table-layout: fixed; font-size: 0.8rem; font-variant-numeric: tabular-nums; }}
+  .data-table th {{
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 0.35rem 0.55rem;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-secondary);
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }}
+  .data-table td {{ height: 1.75rem; padding: 0 0.55rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-bottom: 1px solid var(--border); }}
+  .data-table tr.spacer td {{ height: auto; padding: 0; border: none; }}
+  .data-table td.num {{ text-align: right; }}
+  .data-table tbody tr {{ cursor: pointer; }}
+  .data-table tbody tr:hover td {{ background: var(--surface-2); }}
+  .data-table tbody tr.selected td {{ background: var(--border); font-weight: 600; }}
   .section-control {{ display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; color: var(--text-secondary); }}
 
   .winmap-controls {{
@@ -524,16 +548,6 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .chart-box .canvas-wrap {{ position: relative; height: 320px; }}
   .chart-box.wide .canvas-wrap {{ height: 360px; }}
 
-  .results {{
-    margin-top: 2.5rem;
-    padding-top: 1.5rem;
-    border-top: 2px solid var(--border);
-  }}
-  .results h2 {{ font-size: 1.1rem; margin: 0 0 0.75rem; }}
-  .table-wrap {{ overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }}
-  table {{ border-collapse: collapse; width: 100%; font-size: 0.85rem; }}
-  th, td {{ border-bottom: 1px solid var(--border); padding: 0.4rem 0.6rem; text-align: left; white-space: nowrap; }}
-  th {{ background: var(--surface-2); color: var(--text-secondary); position: sticky; top: 0; }}
   .empty {{ color: var(--text-secondary); font-style: italic; }}
 
   @media (max-width: 900px) {{
@@ -578,11 +592,11 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         <span class="help-section">
           <strong>Exploring</strong>
           <span class="help-list">
+            <span><b>Show</b> (above the charts): one chart section at a time, or all. In <i>Version comparison</i>, a threshold (%) hides small codelength differences.</span>
             <span><b>Panel:</b> filter sources and directed/undirected, find a network, limit sizes, group and order.</span>
             <span><b>Zoom:</b> drag a rectangle, Ctrl + scroll, Shift + drag to pan, <i>Reset</i>.</span>
-            <span><b>Select:</b> click a point (highlighted everywhere), double-click to jump to
-            the table, Esc to clear.</span>
-            <span><b>PNG:</b> downloads the chart as currently shown.</span>
+            <span><b>Select:</b> click a point (highlighted in every chart), Esc to clear.</span>
+            <span><b>PNG:</b> downloads the chart as currently shown. <b>Table:</b> lists the networks of the chart's current (zoomed) view; sort by clicking a column, export as CSV.</span>
           </span>
         </span>
       </span>
@@ -593,32 +607,23 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   <div class="layout">
     <aside class="sidebar">
       <div class="panel-section">
+        <h3>Compare against</h3>
+        <select id="ref-version" aria-label="Reference version for the comparison charts"></select>
+      </div>
+      <div class="panel-section">
         <h3>Source</h3>
         <div id="source-filter"></div>
         <p id="visible-count" class="count-line"></p>
       </div>
       <div class="panel-section">
-        <h3>Direction</h3>
-        <div id="direction-filter"></div>
-      </div>
-      <div class="panel-section">
-        <h3>Find network</h3>
-        <input id="search" type="search" placeholder="Type a name…" autocomplete="off" />
-        <div id="search-results"></div>
-        <div id="selection"></div>
-      </div>
-      <div class="panel-section">
-        <h3>Size</h3>
-        <div id="size-filter"></div>
-      </div>
-      <div class="panel-section">
-        <h3>Show</h3>
-        <label class="option"><input id="mark-incomplete" type="checkbox" checked /> Mark incomplete runs</label>
-        <label class="option"><input id="show-spread" type="checkbox" /> Trial spread (codelength)</label>
-      </div>
-      <div class="panel-section">
-        <h3>Compare against</h3>
-        <select id="ref-version" aria-label="Reference version for the comparison charts"></select>
+        <h3>Order by</h3>
+        <div id="sort-controls">
+          <select id="sort-key"></select>
+          <select id="sort-dir" aria-label="Sort direction">
+            <option value="asc">Ascending &uarr;</option>
+            <option value="desc">Descending &darr;</option>
+          </select>
+        </div>
       </div>
       <div class="panel-section">
         <h3>Group by</h3>
@@ -629,48 +634,71 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         </select>
       </div>
       <div class="panel-section">
-        <h3>Order by</h3>
-        <div id="sort-controls">
-          <select id="sort-key"></select>
-          <button id="sort-dir" data-dir="asc">Ascending &uarr;</button>
-        </div>
+        <h3>Find network</h3>
+        <input id="search" type="search" placeholder="Type a name…" autocomplete="off" />
+        <div id="search-results"></div>
+        <div id="selection"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Direction</h3>
+        <div id="direction-filter"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Size</h3>
+        <div id="size-filter"></div>
+      </div>
+      <div class="panel-section">
+        <h3>Show</h3>
+        <label class="option"><input id="mark-incomplete" type="checkbox" checked /> Mark incomplete runs</label>
       </div>
     </aside>
 
     <main class="content">
       <section id="summary" class="summary" aria-label="Summary"></section>
 
-      <h2 class="section-title">Per network</h2>
-      <div id="charts" class="chart-grid">{f'<p class="empty">No rows in {csv_name} yet.</p>' if not rows else ''}</div>
-
-      <h2 class="section-title">Version comparison <span id="compare-note" class="section-note"></span></h2>
-      <div id="compare-charts" class="chart-grid"></div>
-
-      <h2 class="section-title">Who wins where <span class="section-note">which version finds the lower codelength, by network properties</span></h2>
-      <div id="winmap-controls" class="winmap-controls"></div>
-      <div id="winmap-charts" class="chart-grid"></div>
-
-      <div class="section-head">
-        <h2 class="section-title">Scaling with network size</h2>
-        <label class="section-control">Size axis
-          <select id="scale-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
-        </label>
+      <div class="view-bar">
+        <label for="view-select">Show</label>
+        <select id="view-select" aria-label="Which charts to show">
+          <option value="network">Per network</option>
+          <option value="compare">Version comparison</option>
+          <option value="winmap">Who wins where</option>
+          <option value="scaling">Scaling with network size</option>
+          <option value="all">Show all</option>
+        </select>
       </div>
-      <div id="scaling-charts" class="chart-grid"></div>
+
+      <section class="view" data-view="network">
+        <h2 class="section-title">Per network</h2>
+        <div id="charts" class="chart-grid">{f'<p class="empty">No rows in {csv_name} yet.</p>' if not rows else ''}</div>
+      </section>
+
+      <section class="view" data-view="compare">
+        <div class="section-head">
+          <h2 class="section-title">Version comparison <span id="compare-note" class="section-note"></span></h2>
+          <label class="section-control">Codelength differences above
+            <input id="cmp-threshold" type="number" min="0" step="0.1" value="0" aria-label="Threshold in percent" /> %
+          </label>
+        </div>
+        <div id="compare-charts" class="chart-grid"></div>
+      </section>
+
+      <section class="view" data-view="winmap">
+        <h2 class="section-title">Who wins where <span class="section-note">which version finds the lower codelength, by network properties</span></h2>
+        <div id="winmap-controls" class="winmap-controls"></div>
+        <div id="winmap-charts" class="chart-grid"></div>
+      </section>
+
+      <section class="view" data-view="scaling">
+        <div class="section-head">
+          <h2 class="section-title">Scaling with network size</h2>
+          <label class="section-control">Size axis
+            <select id="scale-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
+          </label>
+        </div>
+        <div id="scaling-charts" class="chart-grid"></div>
+      </section>
     </main>
   </div>
-
-  <section class="results">
-    <h2>Full results table</h2>
-    <div class="table-wrap">
-      <table>
-        <thead><tr>{table_header}</tr></thead>
-        <tbody>
-{table_rows}
-        </tbody>
-      </table>
-    </div>
-  </section>
 </div>
 
 <script>
@@ -686,7 +714,7 @@ const VERSION_STYLES = [
 ];
 // Metrics that get a linear/log switch (always positive, heavily skewed).
 const LOG_METRICS = new Set(["avg_runtime_s", "avg_peak_ram_mb"]);
-// The metric whose trial spread (std, best run) can be shown.
+// The metric whose trial spread (std, best run) the tooltip shows.
 const SPREAD_METRIC = "avg_codelength";
 const UNITS = {{ avg_codelength: "bits", avg_runtime_s: "s", avg_peak_ram_mb: "MB" }};
 // Codelengths closer than this count as the same result (ties).
@@ -797,9 +825,6 @@ function versionIcon(version) {{
 
 function selectNetwork(label) {{
   selectedNetwork = label;
-  document.querySelectorAll("tbody tr[data-label]").forEach((tr) => {{
-    tr.classList.toggle("selected", tr.dataset.label === label);
-  }});
   const status = document.getElementById("selection");
   status.innerHTML = "";
   if (label) {{
@@ -811,12 +836,9 @@ function selectNetwork(label) {{
     status.append(name, clear);
   }}
   charts.forEach((c) => c.update("none"));
-}}
-
-function showInTable(label) {{
-  const row = Array.from(document.querySelectorAll("tbody tr[data-label]")).find((tr) => tr.dataset.label === label);
-  if (!row || row.style.display === "none") return;
-  row.scrollIntoView({{ behavior: "smooth", block: "center" }});
+  document.querySelectorAll(".data-table tr[data-label]").forEach((tr) => {{
+    tr.classList.toggle("selected", tr.dataset.label === label);
+  }});
 }}
 
 function renderSearch() {{
@@ -926,7 +948,7 @@ function directionOf(label) {{
 }}
 
 // Directed / undirected checkboxes; like the source filter, they apply to
-// every chart, the summary, the search and the table.
+// every chart, the summary and the search.
 function renderDirectionFilter() {{
   const bar = document.getElementById("direction-filter");
   const counts = {{ directed: 0, undirected: 0 }};
@@ -1001,44 +1023,39 @@ function renderFilter() {{
 
 function renderSortControls() {{
   const select = document.getElementById("sort-key");
+  // Network properties only (nothing that depends on an Infomap version).
   const options = [
     ["csv", "CSV order"],
     ["nodes", "Number of nodes"],
     ["edges", "Number of edges"],
     ["density", "Density"],
+    ...(CHART_DATA.featureColumns || []).map(([col, label]) => [`feat:${{col}}`, label]),
   ];
-  for (const {{ key, title }} of METRICS) {{
-    for (const version of CHART_DATA.versions) {{
-      options.push([`metric:${{key}}:${{version}}`, `${{title.split(" (")[0]}} — Infomap ${{version}}`]);
-    }}
-  }}
   select.innerHTML = options.map(([v, t]) => `<option value="${{v}}">${{t}}</option>`).join("");
   select.addEventListener("change", applyFilter);
   document.getElementById("group-key").addEventListener("change", applyFilter);
-  for (const id of ["mark-incomplete", "show-spread"]) {{
-    document.getElementById(id).addEventListener("change", () => charts.forEach((c) => c.update("none")));
-  }}
-  const dirBtn = document.getElementById("sort-dir");
-  dirBtn.addEventListener("click", () => {{
-    const asc = dirBtn.dataset.dir !== "asc";
-    dirBtn.dataset.dir = asc ? "asc" : "desc";
-    dirBtn.innerHTML = asc ? "Ascending &uarr;" : "Descending &darr;";
-    applyFilter();
-  }});
+  document.getElementById("mark-incomplete").addEventListener("change", () => charts.forEach((c) => c.update("none")));
+  document.getElementById("sort-dir").addEventListener("change", applyFilter);
 
   const ref = document.getElementById("ref-version");
   ref.innerHTML = CHART_DATA.versions.map((v) => `<option value="${{v}}">Infomap ${{v}}</option>`).join("");
   ref.addEventListener("change", renderCharts);
   document.getElementById("scale-axis").addEventListener("change", renderCharts);
+  let thresholdPending = false;
+  document.getElementById("cmp-threshold").addEventListener("input", () => {{
+    if (thresholdPending) return;
+    thresholdPending = true;
+    requestAnimationFrame(() => {{
+      thresholdPending = false;
+      renderCharts();
+    }});
+  }});
 }}
 
 function sortValue(label, i) {{
   const key = document.getElementById("sort-key").value;
   if (key === "csv") return i;
-  if (key.startsWith("metric:")) {{
-    const [, metric, version] = key.split(":");
-    return value(metric, version, i);
-  }}
+  if (key.startsWith("feat:")) return (CHART_DATA.features[label] || {{}})[key.slice(5)] ?? null;
   return CHART_DATA.info[label][key];
 }}
 
@@ -1068,7 +1085,7 @@ function groupRank(label) {{
 // the chosen order: by group first (if any), then by the sort key. Missing
 // values always sink to the end of their group regardless of direction.
 function orderedDatasets() {{
-  const asc = document.getElementById("sort-dir").dataset.dir === "asc";
+  const asc = document.getElementById("sort-dir").value === "asc";
   return CHART_DATA.datasets
     .map((label, i) => [label, i, sortValue(label, i), groupRank(label)])
     .filter(([label]) => selectedSources.has(sourceOf(label)) && selectedDirections.has(directionOf(label)) && inSizeRange(label))
@@ -1083,15 +1100,6 @@ function orderedDatasets() {{
 
 function applyFilter() {{
   const keep = orderedDatasets();
-  const visible = new Set(keep.map(([label]) => label));
-  document.querySelectorAll("tbody tr[data-source]").forEach((tr) => {{
-    tr.style.display = visible.has(tr.dataset.label) ? "" : "none";
-  }});
-  const tbody = document.querySelector("tbody");
-  const rank = new Map(keep.map(([label], pos) => [label, pos]));
-  Array.from(tbody.rows)
-    .sort((a, b) => (rank.get(a.dataset.label) ?? Infinity) - (rank.get(b.dataset.label) ?? Infinity))
-    .forEach((tr) => tbody.appendChild(tr));
   document.getElementById("visible-count").textContent = `${{keep.length}} of ${{CHART_DATA.datasets.length}} networks shown`;
   renderCharts();
 }}
@@ -1217,7 +1225,214 @@ function palette() {{
   }};
 }}
 
-// Header (title, optional log switch, zoom group, PNG) + canvas for a chart.
+// ------------------------------------------------------------------ tables
+
+// The table under a chart: built only when its "Table" button is pressed,
+// removed when closed, and at most one open at a time (by its chart's key, so
+// it survives the chart being rebuilt after a filter change). It lists the
+// networks in the chart's current (zoomed) view.
+let openTableKey = null;
+let tableAllColumns = false;
+let tableSort = null;  // {{ label, dir: 1 | -1 }}
+
+function escapeHtml(text) {{
+  return String(text).replace(/[&<>"]/g, (c) => ({{ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }})[c]);
+}}
+
+function baseColumns() {{
+  return [
+    {{ label: "Network", get: (r) => r.label }},
+    {{ label: "Source", get: (r) => sourceOf(r.label) }},
+    {{ label: "Directed", get: (r) => (CHART_DATA.info[r.label].directed ? "yes" : "no") }},
+    {{ label: "Nodes", get: (r) => CHART_DATA.info[r.label].nodes }},
+    {{ label: "Edges", get: (r) => CHART_DATA.info[r.label].edges }},
+  ];
+}}
+
+// "All columns": every network property and every benchmark value per version.
+function allColumns() {{
+  const cols = [
+    {{ label: "Density", get: (r) => CHART_DATA.info[r.label].density }},
+    {{ label: "Domain", get: (r) => (CHART_DATA.features[r.label] || {{}}).domain || "" }},
+  ];
+  for (const [col, label] of CHART_DATA.featureColumns || []) {{
+    cols.push({{ label, get: (r) => (CHART_DATA.features[r.label] || {{}})[col] }});
+  }}
+  for (const v of CHART_DATA.versions) {{
+    cols.push(
+      {{ label: `Avg codelength ${{v}}`, get: (r) => value("avg_codelength", v, r.i) }},
+      {{ label: `Min codelength ${{v}}`, get: (r) => CHART_DATA.spread.min[v][r.i] }},
+      {{ label: `Std codelength ${{v}}`, get: (r) => CHART_DATA.spread.std[v][r.i] }},
+      {{ label: `Avg runtime (s) ${{v}}`, get: (r) => value("avg_runtime_s", v, r.i) }},
+      {{ label: `Avg peak RAM (MB) ${{v}}`, get: (r) => value("avg_peak_ram_mb", v, r.i) }},
+    );
+    for (const [col, label] of CHART_DATA.extraColumns || []) {{
+      cols.push({{ label: `${{label}} ${{v}}`, get: (r) => CHART_DATA.extra[col][v][r.i] }});
+    }}
+  }}
+  return cols;
+}}
+
+function cellText(v) {{
+  if (v == null || (typeof v === "number" && !Number.isFinite(v))) return "";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : `${{+v.toPrecision(6)}}`;
+  return String(v);
+}}
+
+// Rows of the chart's current view and the columns to show, sorted as chosen.
+function tableData(chart) {{
+  const spec = chart.$table;
+  const rows = spec.rows();
+  const seen = new Set();
+  const columns = [...baseColumns(), ...spec.columns, ...(tableAllColumns ? allColumns() : [])].filter((c) =>
+    seen.has(c.label) ? false : seen.add(c.label),
+  );
+  const col = tableSort && columns.find((c) => c.label === tableSort.label);
+  if (col) {{
+    const empty = (x) => x == null || x === "" || (typeof x === "number" && !Number.isFinite(x));
+    rows.sort((a, b) => {{
+      const x = col.get(a);
+      const y = col.get(b);
+      if (empty(x)) return empty(y) ? 0 : 1;  // empty cells last in both directions
+      if (empty(y)) return -1;
+      const order = typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y));
+      return order * tableSort.dir;
+    }});
+  }}
+  return {{ rows, columns }};
+}}
+
+function closeTable() {{
+  openTableKey = null;
+  document.querySelectorAll(".data-table").forEach((el) => el.remove());
+  document.querySelectorAll("[data-table]").forEach((b) => b.setAttribute("aria-pressed", "false"));
+}}
+
+// (Re)builds the open table under its chart; ignores every other chart.
+// Only the rows in (and just around) the visible part of the scroll area are
+// in the page, swapped as you scroll: a full table of all networks with all
+// columns would take the browser half a second to lay out on every change.
+// Column widths come from all values, so they do not jump while scrolling.
+function renderTable(chart) {{
+  if (!chart.$table || chart.$table.key !== openTableKey) return;
+  const box = chart.canvas.closest(".chart-box");
+  document.querySelectorAll(".data-table").forEach((el) => {{
+    if (!box.contains(el)) el.remove();
+  }});
+  let panel = box.querySelector(".data-table");
+  const scrollTop = panel?.querySelector(".table-scroll")?.scrollTop || 0;
+  if (!panel) {{
+    panel = document.createElement("div");
+    panel.className = "data-table";
+    box.appendChild(panel);
+  }}
+  box.querySelector("[data-table]").setAttribute("aria-pressed", "true");
+
+  const {{ rows, columns }} = tableData(chart);
+  const cells = rows.map((r) => columns.map((c) => c.get(r)));
+  const widths = columns.map((c, k) => {{
+    let longest = c.label.length + 2;  // room for the sort arrow
+    for (const row of cells) longest = Math.max(longest, cellText(row[k]).length);
+    return Math.min(Math.max(longest + 2, 6), 42);
+  }});
+  const zoomed = chart.isZoomedOrPanned?.() ? " · in the zoomed view" : "";
+  const head = columns
+    .map((c) => {{
+      const arrow = tableSort?.label === c.label ? (tableSort.dir > 0 ? " ▲" : " ▼") : "";
+      return `<th data-col="${{escapeHtml(c.label)}}" title="Sort by ${{escapeHtml(c.label)}}">${{escapeHtml(c.label)}}${{arrow}}</th>`;
+    }})
+    .join("");
+  panel.innerHTML = `
+    <div class="table-bar">
+      <span>${{rows.length}} network${{rows.length === 1 ? "" : "s"}}${{zoomed}}</span>
+      <label><input type="checkbox" class="table-all" ${{tableAllColumns ? "checked" : ""}} /> All columns</label>
+      <button class="table-export">Export CSV</button>
+      <button class="table-close">Close</button>
+    </div>
+    <div class="table-scroll">
+      <table style="width:${{widths.reduce((a, b) => a + b, 0)}}ch">
+        <colgroup>${{widths.map((w) => `<col style="width:${{w}}ch">`).join("")}}</colgroup>
+        <thead><tr>${{head}}</tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>`;
+
+  const scroller = panel.querySelector(".table-scroll");
+  const tbody = panel.querySelector("tbody");
+  const rowHtml = (n) => {{
+    const tds = cells[n]
+      .map((v) => {{
+        const text = escapeHtml(cellText(v));
+        return typeof v === "number" ? `<td class="num">${{text}}</td>` : `<td title="${{text}}">${{text}}</td>`;
+      }})
+      .join("");
+    const label = rows[n].label;
+    return `<tr data-label="${{escapeHtml(label)}}"${{label === selectedNetwork ? ' class="selected"' : ""}}>${{tds}}</tr>`;
+  }};
+  const spacer = (height) => (height > 0 ? `<tr class="spacer" style="height:${{height}}px"><td colspan="${{columns.length}}"></td></tr>` : "");
+
+  // Row height is fixed by CSS; measured once from a real row.
+  tbody.innerHTML = rows.length ? rowHtml(0) : "";
+  const rowHeight = tbody.firstElementChild?.getBoundingClientRect().height || 28;
+  let shown = null;
+  const draw = () => {{
+    const visible = Math.ceil(scroller.clientHeight / rowHeight) || 12;
+    const start = Math.max(0, Math.floor(scroller.scrollTop / rowHeight) - 6);
+    const end = Math.min(rows.length, start + visible + 12);
+    if (shown && shown[0] === start && shown[1] === end) return;
+    shown = [start, end];
+    let html = spacer(start * rowHeight);
+    for (let n = start; n < end; n++) html += rowHtml(n);
+    tbody.innerHTML = html + spacer((rows.length - end) * rowHeight);
+  }};
+  scroller.scrollTop = scrollTop;
+  draw();
+  let pending = false;
+  scroller.addEventListener("scroll", () => {{
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {{
+      pending = false;
+      draw();
+    }});
+  }});
+
+  panel.querySelector(".table-all").addEventListener("change", (e) => {{
+    tableAllColumns = e.target.checked;
+    renderTable(chart);
+  }});
+  panel.querySelector(".table-close").addEventListener("click", closeTable);
+  panel.querySelector(".table-export").addEventListener("click", () => exportTableCsv(chart));
+  panel.querySelector("thead").addEventListener("click", (e) => {{
+    const th = e.target.closest("th");
+    if (!th) return;
+    const label = th.dataset.col;
+    tableSort = tableSort?.label === label ? {{ label, dir: -tableSort.dir }} : {{ label, dir: 1 }};
+    renderTable(chart);
+  }});
+  tbody.addEventListener("click", (e) => {{
+    const tr = e.target.closest("tr[data-label]");
+    if (tr) selectNetwork(tr.dataset.label);
+  }});
+}}
+
+// Downloads exactly the rows and columns the table shows, full precision.
+function exportTableCsv(chart) {{
+  const {{ rows, columns }} = tableData(chart);
+  const quote = (t) => (/[",\\n]/.test(t) ? `"${{t.replace(/"/g, '""')}}"` : t);
+  const raw = (v) => (v == null || (typeof v === "number" && !Number.isFinite(v)) ? "" : String(v));
+  const lines = [
+    columns.map((c) => quote(c.label)).join(","),
+    ...rows.map((r) => columns.map((c) => quote(raw(c.get(r)))).join(",")),
+  ];
+  const link = document.createElement("a");
+  link.download = `${{chart.$table.title.split(" (")[0].split(" · ")[0].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}}.csv`;
+  link.href = URL.createObjectURL(new Blob([lines.join("\\n") + "\\n"], {{ type: "text/csv" }}));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}}
+
+// Header (title, optional log switch, zoom group, Table, PNG) + canvas for a chart.
 function chartFrame(box, title, logSwitch) {{
   box.innerHTML = `
     <div class="chart-head">
@@ -1241,6 +1456,7 @@ function chartFrame(box, title, logSwitch) {{
           </span>
         </span>
       </div>
+      <button data-table aria-pressed="false" title="Show the networks of this chart (current zoomed view) as a table">Table</button>
       <button data-export title="Download this chart as PNG">PNG</button>
     </div>
     <div class="canvas-wrap"><canvas></canvas></div>`;
@@ -1288,8 +1504,9 @@ function zoomOptions() {{
       mode: "xy",
       drag: {{ enabled: true, backgroundColor: withAlpha(ink, 0.12), borderColor: ink, borderWidth: 1 }},
       wheel: {{ enabled: true, modifierKey: "ctrl" }},
+      onZoomComplete: ({{ chart }}) => renderTable(chart),
     }},
-    pan: {{ enabled: true, mode: "xy", modifierKey: "shift" }},
+    pan: {{ enabled: true, mode: "xy", modifierKey: "shift", onPanComplete: ({{ chart }}) => renderTable(chart) }},
   }};
 }}
 
@@ -1329,8 +1546,8 @@ function haloText(ctx, text, px, py, align, color) {{
   ctx.fillText(text, px, py);
 }}
 
-// Click selects the nearest network (not after a drag-zoom); double-click
-// also jumps to its table rows. Wires the zoom, PNG and log controls.
+// Click selects the nearest network (not after a drag-zoom). Wires the
+// zoom, PNG and log controls.
 function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
   const canvas = chart.canvas;
   let downAt = null;
@@ -1340,16 +1557,24 @@ function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
     const label = labelAt(e);
     if (label) selectNetwork(label);
   }});
-  canvas.addEventListener("dblclick", (e) => {{
-    const label = labelAt(e);
-    if (label) {{
-      selectNetwork(label);
-      showInTable(label);
-    }}
+  box.querySelector('[data-zoom="in"]').addEventListener("click", () => {{
+    chart.zoom(1.5);
+    renderTable(chart);
   }});
-  box.querySelector('[data-zoom="in"]').addEventListener("click", () => chart.zoom(1.5));
-  box.querySelector('[data-zoom="out"]').addEventListener("click", () => chart.zoom(1 / 1.5));
-  box.querySelector('[data-zoom="reset"]').addEventListener("click", () => chart.resetZoom());
+  box.querySelector('[data-zoom="out"]').addEventListener("click", () => {{
+    chart.zoom(1 / 1.5);
+    renderTable(chart);
+  }});
+  box.querySelector('[data-zoom="reset"]').addEventListener("click", () => {{
+    chart.resetZoom();
+    renderTable(chart);
+  }});
+  box.querySelector("[data-table]").addEventListener("click", () => {{
+    if (openTableKey === chart.$table?.key) return closeTable();
+    openTableKey = chart.$table?.key ?? null;
+    tableSort = null;
+    renderTable(chart);
+  }});
   box.querySelector("[data-export]").addEventListener("click", () => exportPng(chart, title));
   box.querySelector(".log-switch input")?.addEventListener("change", (e) => {{
     charts.splice(charts.indexOf(chart), 1);
@@ -1357,6 +1582,7 @@ function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
     onLogSwitch(e.target.checked);
   }});
   charts.push(chart);
+  renderTable(chart);  // the open table follows its chart through rebuilds
 }}
 
 // One chart with the networks along the x-axis (same order, grouping and
@@ -1367,7 +1593,6 @@ function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
 //   refLine                y value of a reference line (0 or 1), optional
 //   tick(v), tip(v, i, y)  axis tick and tooltip text
 //   checkVersions(v)       versions whose trial status marks this point
-//   spread                 draw trial spread (codelength chart only)
 function buildNetworkChart(box, spec, keep) {{
   const labels = keep.map(([label]) => label);
   const {{ ink, primary, border }} = palette();
@@ -1407,8 +1632,8 @@ function buildNetworkChart(box, spec, keep) {{
     ...styling,
   }}));
 
-  // Overlay: trial spread, × for missing results, group dividers and names,
-  // the reference line and the selected network's marker line.
+  // Overlay: × for missing results, group dividers and names, the reference
+  // line and the selected network's marker line.
   const overlay = {{
     id: "overlay",
     afterDatasetsDraw(chart) {{
@@ -1428,45 +1653,6 @@ function buildNetworkChart(box, spec, keep) {{
         ctx.moveTo(area.left, py);
         ctx.lineTo(area.right, py);
         ctx.stroke();
-      }}
-
-      if (spec.spread && checked("show-spread")) {{
-        const n = spec.versions.length;
-        spec.versions.forEach((version, vi) => {{
-          const dx = (vi - (n - 1) / 2) * 4;
-          ctx.lineWidth = 1.5;
-          keep.forEach(([label, i], index) => {{
-            const px = x.getPixelForValue(index) + dx;
-            if (!inView(px)) return;
-            const avg = value(SPREAD_METRIC, version, i);
-            const std = CHART_DATA.spread.std[version][i];
-            const min = CHART_DATA.spread.min[version][i];
-            if (avg == null) return;
-            const source = sourceOf(label);
-            const faded = highlightedSource && source !== highlightedSource;
-            ctx.strokeStyle = faded ? withAlpha(sourceColor(source), 0.25) : sourceColor(source);
-            if (std) {{
-              const top = y.getPixelForValue(avg + std);
-              const bottom = y.getPixelForValue(avg - std);
-              ctx.beginPath();
-              ctx.moveTo(px, top);
-              ctx.lineTo(px, bottom);
-              ctx.moveTo(px - 2.5, top);
-              ctx.lineTo(px + 2.5, top);
-              ctx.moveTo(px - 2.5, bottom);
-              ctx.lineTo(px + 2.5, bottom);
-              ctx.stroke();
-            }}
-            if (min != null && min !== avg) {{
-              const py = y.getPixelForValue(min);
-              ctx.strokeStyle = primary;
-              ctx.beginPath();
-              ctx.moveTo(px - 4, py);
-              ctx.lineTo(px + 4, py);
-              ctx.stroke();
-            }}
-          }});
-        }});
       }}
 
       if (checked("mark-incomplete")) {{
@@ -1585,6 +1771,29 @@ function buildNetworkChart(box, spec, keep) {{
   const labelAt = (e) => {{
     const hit = chart.getElementsAtEventForMode(e, "index", {{ intersect: false }}, false);
     return hit.length ? labels[hit[0].index] : null;
+  }};
+  chart.$table = {{
+    key: spec.key || spec.title,
+    title: spec.title,
+    columns:
+      spec.tableColumns ||
+      spec.versions.map((v) => ({{ label: `${{spec.title.split(" (")[0]}} ${{v}}`, get: (r) => spec.get(v, r.i) }})),
+    // Networks with at least one visible point: inside the zoomed x-range
+    // (network positions) and the zoomed y-range, for a shown version.
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      const lo = Math.max(0, Math.ceil(x.min));
+      const hi = Math.min(keep.length - 1, Math.floor(x.max));
+      const out = [];
+      for (let n = lo; n <= hi; n++) {{
+        const visible = chart.data.datasets.some((ds, k) => {{
+          const v = ds.data[n];
+          return chart.isDatasetVisible(k) && v != null && v >= y.min && v <= y.max;
+        }});
+        if (visible) out.push({{ label: keep[n][0], i: keep[n][1] }});
+      }}
+      return out;
+    }},
   }};
   attachInteractions(chart, box, spec.title, labelAt, (on) => spec.logSwitch(on));
 }}
@@ -1736,6 +1945,20 @@ function buildScalingChart(box, metric, title, keep) {{
       .getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false)
       .filter((h) => !chart.data.datasets[h.datasetIndex].trendOf);
     return hit.length ? chart.data.datasets[hit[0].datasetIndex].data[hit[0].index].label : null;
+  }};
+  chart.$table = {{
+    key: `scale:${{metric}}`,
+    title,
+    columns: versions.map((v) => ({{ label: `${{title.split(" vs")[0]}} ${{v}} (${{UNITS[metric]}})`, get: (r) => value(metric, v, r.i) }})),
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      const shown = new Set();
+      chart.data.datasets.forEach((ds, k) => {{
+        if (ds.trendOf || !chart.isDatasetVisible(k)) return;
+        for (const p of ds.data) if (p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max) shown.add(p.label);
+      }});
+      return keep.filter(([label]) => shown.has(label)).map(([label, i]) => ({{ label, i }}));
+    }},
   }};
   attachInteractions(chart, box, title, labelAt, null);
 }}
@@ -2191,6 +2414,25 @@ function buildWinMap(box, points, shared, group) {{
     const hit = chart.getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false);
     return hit.length ? chart.data.datasets[0].data[hit[0].index].label : null;
   }};
+  chart.$table = {{
+    key: `win:${{group || "all"}}`,
+    title,
+    columns: [
+      {{ label: `${{winState.basis}} codelength ${{A}}`, get: (r) => r.p.a }},
+      {{ label: `${{winState.basis}} codelength ${{B}}`, get: (r) => r.p.b }},
+      {{ label: "A − B (bits)", get: (r) => r.p.diff }},
+      {{ label: "A − B (%)", get: (r) => r.p.rel }},
+      {{ label: "Result", get: (r) => (r.p.neutral ? "tie" : `${{r.p.rel > 0 ? B : A}} better`) }},
+      {{ label: ax.label, get: (r) => r.p.rx }},
+      {{ label: ay.label, get: (r) => r.p.ry }},
+    ],
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      return points
+        .filter((p) => p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max)
+        .map((p) => ({{ label: p.label, i: p.i, p }}));
+    }},
+  }};
   attachInteractions(chart, box, title, labelAt, null);
 }}
 
@@ -2226,6 +2468,7 @@ function renderCharts() {{
     const box = addBox(perNetwork, key === METRICS[0].key);
     const build = () =>
       buildNetworkChart(box, {{
+        key: `net:${{key}}`,
         title,
         versions: CHART_DATA.versions,
         get: (v, i) => value(key, v, i),
@@ -2241,7 +2484,6 @@ function renderCharts() {{
           return text;
         }},
         checkVersions: (v) => [v],
-        spread: key === SPREAD_METRIC,
       }}, keep);
     build();
   }}
@@ -2249,21 +2491,73 @@ function renderCharts() {{
   // Version comparison against the reference version.
   if (others.length) {{
     const checkBoth = (v) => [v, ref];
-    buildNetworkChart(addBox(compare, true), {{
-      title: `Codelength difference (bits, vs ${{ref}})`,
+    // Threshold (% of the reference codelength): smaller differences are not
+    // drawn, and networks where no version passes it leave the chart, so the
+    // remaining ones spread over its full width.
+    const threshold = Math.max(0, +document.getElementById("cmp-threshold").value || 0);
+    const codelengthDiff = (v, i) => {{
+      const a = value("avg_codelength", v, i);
+      const b = value("avg_codelength", ref, i);
+      return a != null && b != null ? a - b : null;
+    }};
+    const passes = (v, i) => {{
+      const d = codelengthDiff(v, i);
+      const b = value("avg_codelength", ref, i);
+      if (d == null) return false;
+      if (!threshold) return true;
+      return b > 0 && (100 * Math.abs(d)) / b > threshold;
+    }};
+    const keepDiff = threshold ? keep.filter(([, i]) => others.some((v) => passes(v, i))) : keep;
+    const counts = others.map((v) => `${{v}}: ${{keep.filter(([, i]) => passes(v, i)).length}}`).join(", ");
+    const diffBox = addBox(compare, true);
+    if (threshold && !keepDiff.length) {{
+      diffBox.innerHTML = `<p class="empty">No network differs from Infomap ${{ref}} by more than ${{threshold}}% in codelength.</p>`;
+    }} else buildNetworkChart(diffBox, {{
+      key: "cmp:diff",
+      tableColumns: [
+        {{ label: `Avg codelength ${{ref}}`, get: (r) => value("avg_codelength", ref, r.i) }},
+        ...others.flatMap((v) => [
+          {{ label: `Avg codelength ${{v}}`, get: (r) => value("avg_codelength", v, r.i) }},
+          {{ label: `${{v}} − ${{ref}} (bits)`, get: (r) => codelengthDiff(v, r.i) }},
+          {{
+            label: `${{v}} − ${{ref}} (%)`,
+            get: (r) => {{
+              const d = codelengthDiff(v, r.i);
+              const b = value("avg_codelength", ref, r.i);
+              return d != null && b ? (100 * d) / b : null;
+            }},
+          }},
+        ]),
+      ],
+      title: threshold
+        ? `Codelength difference (bits, vs ${{ref}}) · ${{keepDiff.length}} networks above ${{threshold}}% (${{counts}})`
+        : `Codelength difference (bits, vs ${{ref}})`,
       versions: others,
-      get: (v, i) => {{
-        const a = value("avg_codelength", v, i);
-        const b = value("avg_codelength", ref, i);
-        return a != null && b != null ? a - b : null;
-      }},
+      get: (v, i) => (passes(v, i) ? codelengthDiff(v, i) : null),
       refLine: 0,
-      tip: (v, i, y) => `${{formatDiff(y)}} bits (${{formatValue(value("avg_codelength", v, i))}} vs ${{formatValue(value("avg_codelength", ref, i))}})`,
+      tip: (v, i, y) => {{
+        const b = value("avg_codelength", ref, i);
+        const pct = y != null && b ? ` (${{y > 0 ? "+" : y < 0 ? "−" : ""}}${{Math.abs((100 * y) / b).toFixed(2)}}%)` : "";
+        return `${{formatDiff(y)}} bits${{pct}} (${{formatValue(value("avg_codelength", v, i))}} vs ${{formatValue(b)}})`;
+      }},
       checkVersions: checkBoth,
-    }}, keep);
+    }}, keepDiff);
     for (const [metric, name] of [["avg_runtime_s", "Runtime"], ["avg_peak_ram_mb", "Peak RAM"]]) {{
       const unit = UNITS[metric];
+      const ratio = (v, i) => {{
+        const a = value(metric, v, i);
+        const b = value(metric, ref, i);
+        return a > 0 && b > 0 ? a / b : null;
+      }};
       buildNetworkChart(addBox(compare, false), {{
+        key: `cmp:${{metric}}`,
+        tableColumns: [
+          {{ label: `${{name}} ${{ref}} (${{unit}})`, get: (r) => value(metric, ref, r.i) }},
+          ...others.flatMap((v) => [
+            {{ label: `${{name}} ${{v}} (${{unit}})`, get: (r) => value(metric, v, r.i) }},
+            {{ label: `${{name}} ratio ${{v}}/${{ref}}`, get: (r) => ratio(v, r.i) }},
+          ]),
+        ],
         title: `${{name}} ratio (× ${{ref}})`,
         versions: others,
         get: (v, i) => {{
@@ -2306,6 +2600,18 @@ renderSizeFilter();
 renderSortControls();
 renderWinControls();
 applyFilter();
+
+// Chart sections: one at a time from the "Show" list, or all of them.
+function applyView() {{
+  const view = document.getElementById("view-select").value;
+  document.querySelectorAll("section.view").forEach((sec) => {{
+    sec.hidden = view !== "all" && sec.dataset.view !== view;
+  }});
+  // Charts built while their section was hidden have no size yet.
+  charts.forEach((c) => c.resize());
+}}
+document.getElementById("view-select").addEventListener("change", applyView);
+applyView();
 </script>
 </body>
 </html>
