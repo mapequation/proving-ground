@@ -19,6 +19,10 @@ Built for unattended cluster runs:
 The local script run_benchmarks.py runs this same code with small defaults
 (and the Windows .exe builds), so local and cluster results are comparable.
 
+For run-to-run variability studies, --runs-output keeps one row per Infomap
+run (with optional --warmup runs, marked and excluded from the statistics),
+and --save-partitions keeps each run's top-level partition.
+
 Typical use (one cluster job per source)::
 
     python run_benchmarks_cluster.py --source snap
@@ -32,11 +36,14 @@ from __future__ import annotations
 import argparse
 import csv
 import fnmatch
+import gzip
 import itertools
 import json
 import math
 import os
+import platform
 import re
+import shlex
 import statistics
 import subprocess
 import sys
@@ -142,6 +149,35 @@ FIELDNAMES = [
 ]
 
 
+# One row per Infomap run (--runs-output). Warmup runs are included, marked
+# warmup=True; "run" counts 1.. separately for warmups and measured runs.
+RUN_FIELDNAMES = [
+    "source",
+    "dataset",
+    "nodes",
+    "edges",
+    "directed",
+    "infomap_version",
+    "infomap_args",
+    "warmup",
+    "run",
+    "seed",
+    "codelength",
+    "top_modules",
+    "levels",
+    "relative_savings_pct",
+    "infomap_time_s",
+    "runtime_s",
+    "peak_ram_mb",
+    "peak_ram_source",  # "os": the kernel's peak of the process; "polling": sampled
+    "host",
+    "cpu",
+    "slurm_job_id",
+    "started_at",
+    "error",
+]
+
+
 @dataclass
 class DatasetInfo:
     source: str
@@ -164,6 +200,10 @@ class TrialOutcome:
     levels: int | None = None
     relative_savings_pct: float | None = None
     infomap_time_s: float | None = None
+    # Top-level module of node 0..n-1 (only when partitions are saved).
+    partition: list[int] | None = None
+    peak_ram_source: str | None = None
+    started_at: str | None = None
 
 
 def log(message: str) -> None:
@@ -436,7 +476,35 @@ def best_trial_columns(successful: list[TrialOutcome]) -> dict:
     }
 
 
-def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path, timeout_s: float) -> TrialOutcome:
+def read_partition(clu_path: Path, nodes: int) -> list[int]:
+    """Top-level module of every node 0..nodes-1 from an Infomap .clu file
+    ("node_id module flow" lines, ordered by flow); -1 if a node is missing."""
+    modules = [-1] * nodes
+    with open(clu_path, encoding="utf-8", errors="ignore") as f:
+        for line in f:
+            if not line.strip() or line.startswith("#"):
+                continue
+            node, module = line.split()[:2]
+            if 0 <= int(node) < nodes:
+                modules[int(node)] = int(module)
+    return modules
+
+
+def poll_interval(elapsed: float) -> float:
+    """Short checks at first, so a quick run's end is noticed within about a
+    millisecond; at most 20 ms apart for long runs."""
+    return min(0.02, max(0.0005, elapsed / 20))
+
+
+def run_trial(
+    binary_path: Path,
+    dataset: DatasetInfo,
+    seed: int,
+    out_dir: Path,
+    timeout_s: float,
+    extra_args: list[str] | None = None,
+    want_partition: bool = False,
+) -> TrialOutcome:
     args = [
         str(binary_path),
         # Bare file name, run from the file's folder: Infomap derives its
@@ -449,6 +517,10 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
     ]
     if dataset.directed:
         args.append("--directed")
+    args += extra_args or []
+    if want_partition:
+        # --clu alone would suppress the .tree file the header is read from.
+        args += ["--clu", "--tree"]
 
     # stderr goes to a file rather than a pipe: an unread pipe that fills up
     # would block Infomap forever.
@@ -457,11 +529,33 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
     env = None
     if os.name == "nt" and MSYS2_UCRT64_BIN.is_dir():
         env = {**os.environ, "PATH": f"{MSYS2_UCRT64_BIN}{os.pathsep}{os.environ.get('PATH', '')}"}
+    started_at = time.strftime("%Y-%m-%dT%H:%M:%S")
     start = time.perf_counter()
     timed_out = False
+    ram_source = None
     try:
         with open(stderr_path, "w", encoding="utf-8") as stderr_file:
-            if psutil is not None:
+            if hasattr(os, "wait4"):
+                # Linux: the kernel tracks the process's peak memory itself
+                # (ru_maxrss), exact however short the run; the loop only
+                # watches for the end and the timeout.
+                proc = subprocess.Popen(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr_file)
+                while True:
+                    pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+                    if pid:
+                        break
+                    if time.perf_counter() - start > timeout_s:
+                        proc.kill()
+                        pid, status, usage = os.wait4(proc.pid, 0)
+                        timed_out = True
+                        break
+                    time.sleep(poll_interval(time.perf_counter() - start))
+                returncode = os.waitstatus_to_exitcode(status)
+                proc.returncode = returncode  # reaped here, not by Popen
+                # ru_maxrss is in kilobytes on Linux (bytes on macOS).
+                peak_rss_mb = usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024) / (1024 * 1024)
+                ram_source = "os"
+            elif psutil is not None:
                 proc = psutil.Popen(args, cwd=cwd, env=env, stdout=subprocess.DEVNULL, stderr=stderr_file)
                 peak_rss = 0
                 while proc.poll() is None:
@@ -471,14 +565,17 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
                         timed_out = True
                         break
                     try:
-                        peak_rss = max(peak_rss, proc.memory_info().rss)
+                        info = proc.memory_info()
+                        # Windows also reports the peak so far (peak_wset).
+                        peak_rss = max(peak_rss, getattr(info, "peak_wset", 0) or info.rss)
                     except psutil.NoSuchProcess:
                         break
-                    time.sleep(0.02)
+                    time.sleep(poll_interval(time.perf_counter() - start))
                 # wait() rather than .returncode: the loop can also end on
                 # NoSuchProcess, before the exit status has been collected.
                 returncode = proc.wait()
                 peak_rss_mb = peak_rss / (1024 * 1024)
+                ram_source = "polling"
             else:
                 try:
                     result = subprocess.run(
@@ -492,21 +589,25 @@ def run_trial(binary_path: Path, dataset: DatasetInfo, seed: int, out_dir: Path,
         return TrialOutcome(error=f"failed to launch: {exc}")
     runtime_s = time.perf_counter() - start
 
+    stamp = {"started_at": started_at, "peak_ram_source": ram_source}
     if timed_out:
-        return TrialOutcome(runtime_s=runtime_s, error=f"timeout after {timeout_s:.0f}s")
+        return TrialOutcome(runtime_s=runtime_s, error=f"timeout after {timeout_s:.0f}s", **stamp)
     if returncode != 0:
         stderr = stderr_path.read_text(encoding="utf-8", errors="ignore")
-        return TrialOutcome(runtime_s=runtime_s, error=f"exit {returncode}: {stderr.strip()[:300]}")
+        return TrialOutcome(runtime_s=runtime_s, error=f"exit {returncode}: {stderr.strip()[:300]}", **stamp)
 
     tree_path = out_dir / f"{dataset.network_path.stem}.tree"
+    clu_path = out_dir / f"{dataset.network_path.stem}.clu"
     try:
         header = parse_tree_header(tree_path)
-    except (FileNotFoundError, RuntimeError) as exc:
-        return TrialOutcome(runtime_s=runtime_s, error=str(exc))
+        partition = read_partition(clu_path, dataset.nodes) if want_partition else None
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        return TrialOutcome(runtime_s=runtime_s, error=str(exc), **stamp)
     finally:
         tree_path.unlink(missing_ok=True)
+        clu_path.unlink(missing_ok=True)
 
-    return TrialOutcome(runtime_s=runtime_s, peak_rss_mb=peak_rss_mb, **header)
+    return TrialOutcome(runtime_s=runtime_s, peak_rss_mb=peak_rss_mb, partition=partition, **header, **stamp)
 
 
 def trial_seed(dataset: DatasetInfo, version: str, trial: int) -> int:
@@ -516,15 +617,149 @@ def trial_seed(dataset: DatasetInfo, version: str, trial: int) -> int:
     return 1000 * (trial + 1) + zlib.crc32(key) % 1000
 
 
-def benchmark_dataset(version: str, binary_path: Path, dataset: DatasetInfo, num_trials: int, timeout_s: float) -> dict:
+def warmup_seed(dataset: DatasetInfo, version: str, run: int) -> int:
+    # Its own range, so a warmup never repeats a measured trial's seed.
+    key = f"{dataset.source}/{dataset.name}/{version}".encode()
+    return 900_000 + 1000 * run + zlib.crc32(key) % 1000
+
+
+def cpu_model() -> str:
+    try:
+        with open("/proc/cpuinfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("model name"):
+                    return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return platform.processor()
+
+
+class RunLog:
+    """One CSV row per Infomap run (--runs-output) and, optionally, the
+    top-level partition of every measured run (--save-partitions).
+
+    Partitions go to <dir>/<source>/<network>__v<version>.txt.gz, one file per
+    network and version (few files on cluster storage): after a "#" header
+    line, one line per run with run, seed, codelength and the module of node
+    0, 1, 2, ... (tab-separated, modules space-separated).
+
+    A (network, version) pair that was not finished is run again from scratch,
+    so its earlier rows and its partition file are dropped first.
+    """
+
+    def __init__(self, path: Path | None, partition_dir: Path | None, done: set[tuple[str, str, str]]):
+        self.partition_dir = partition_dir
+        self.host = platform.node()
+        self.cpu = cpu_model()
+        self.job = os.environ.get("SLURM_JOB_ID", "")
+        self.file = self.writer = None
+        if path is None:
+            return
+        if path.exists() and path.stat().st_size:
+            with open(path, newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                if reader.fieldnames != RUN_FIELDNAMES:
+                    sys.exit(f"{path} has a different column layout; pass a new --runs-output file name")
+                rows = list(reader)
+            keep = [r for r in rows if (r["source"], r["dataset"], r["infomap_version"]) in done]
+            if len(keep) < len(rows):
+                with open(path, "w", newline="", encoding="utf-8") as f:
+                    w = csv.DictWriter(f, fieldnames=RUN_FIELDNAMES)
+                    w.writeheader()
+                    w.writerows(keep)
+        new_file = not path.exists() or path.stat().st_size == 0
+        self.file = open(path, "a", newline="", encoding="utf-8")
+        self.writer = csv.DictWriter(self.file, fieldnames=RUN_FIELDNAMES)
+        if new_file:
+            self.writer.writeheader()
+            self.file.flush()
+
+    def partition_path(self, dataset: DatasetInfo, version: str) -> Path:
+        return self.partition_dir / dataset.source / f"{sanitize(dataset.name)}__v{version}.txt.gz"
+
+    def start(self, dataset: DatasetInfo, version: str) -> None:
+        if self.partition_dir is None:
+            return
+        path = self.partition_path(dataset, version)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            f.write(f"# {dataset.source}/{dataset.name} v{version}: {dataset.nodes} nodes; "
+                    "run<TAB>seed<TAB>codelength<TAB>module of node 0 1 2 ...\n")
+
+    def record(self, dataset, version, args_text, warmup, run, seed, outcome: TrialOutcome) -> None:
+        if self.writer is not None:
+            def blank(v):
+                return "" if v is None else v
+            self.writer.writerow({
+                "source": dataset.source,
+                "dataset": dataset.name,
+                "nodes": dataset.nodes,
+                "edges": dataset.edges,
+                "directed": dataset.directed,
+                "infomap_version": version,
+                "infomap_args": args_text,
+                "warmup": warmup,
+                "run": run,
+                "seed": seed,
+                "codelength": blank(outcome.codelength),
+                "top_modules": blank(outcome.top_modules),
+                "levels": blank(outcome.levels),
+                "relative_savings_pct": blank(outcome.relative_savings_pct),
+                "infomap_time_s": blank(outcome.infomap_time_s),
+                "runtime_s": blank(outcome.runtime_s),
+                "peak_ram_mb": blank(outcome.peak_rss_mb),
+                "peak_ram_source": blank(outcome.peak_ram_source),
+                "host": self.host,
+                "cpu": self.cpu,
+                "slurm_job_id": self.job,
+                "started_at": blank(outcome.started_at),
+                "error": blank(outcome.error),
+            })
+            self.file.flush()
+        if self.partition_dir is not None and not warmup and outcome.partition is not None:
+            # Appending gives a multi-part gzip file, which gzip reads as one.
+            with gzip.open(self.partition_path(dataset, version), "at", encoding="utf-8") as f:
+                modules = " ".join(map(str, outcome.partition))
+                f.write(f"{run}\t{seed}\t{outcome.codelength}\t{modules}\n")
+
+    def close(self) -> None:
+        if self.file is not None:
+            self.file.close()
+
+
+def benchmark_dataset(
+    version: str,
+    binary_path: Path,
+    dataset: DatasetInfo,
+    num_trials: int,
+    timeout_s: float,
+    warmup: int = 0,
+    extra_args: list[str] | None = None,
+    runlog: RunLog | None = None,
+) -> dict:
     codelengths, runtimes, peak_rss = [], [], []
     successful: list[TrialOutcome] = []
     errors = []
+    args_text = " ".join(extra_args or [])
+    want_partition = runlog is not None and runlog.partition_dir is not None
+    if runlog is not None:
+        runlog.start(dataset, version)
+
+    # Warmup runs: same as a trial, but only recorded, never counted.
+    for run in range(1, warmup + 1):
+        seed = warmup_seed(dataset, version, run)
+        with tempfile.TemporaryDirectory(prefix="infomap_trial_") as trial_out:
+            outcome = run_trial(binary_path, dataset, seed, Path(trial_out), timeout_s, extra_args)
+        if runlog is not None:
+            runlog.record(dataset, version, args_text, True, run, seed, outcome)
+
     for trial in range(num_trials):
         seed = trial_seed(dataset, version, trial)
         # TemporaryDirectory honours $TMPDIR, i.e. node-local scratch on most clusters.
         with tempfile.TemporaryDirectory(prefix="infomap_trial_") as trial_out:
-            outcome = run_trial(binary_path, dataset, seed, Path(trial_out), timeout_s)
+            outcome = run_trial(binary_path, dataset, seed, Path(trial_out), timeout_s, extra_args, want_partition)
+        if runlog is not None:
+            runlog.record(dataset, version, args_text, False, trial + 1, seed, outcome)
         if outcome.error:
             errors.append(f"trial {trial + 1}: {outcome.error}")
             if outcome.error.startswith("timeout"):
@@ -602,6 +837,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-nodes", type=int, default=MAX_NODES)
     parser.add_argument("--max-edges", type=int, default=MAX_EDGES)
     parser.add_argument("--trials", type=int, default=NUM_TRIALS)
+    parser.add_argument("--versions", help="only these Infomap versions, comma-separated (default: every build in bin/)")
+    parser.add_argument(
+        "--network",
+        action="append",
+        metavar="SOURCE/NAME",
+        help="only this network (repeatable), e.g. --network snap/com-DBLP",
+    )
+    parser.add_argument(
+        "--warmup",
+        type=int,
+        default=0,
+        help="runs per network and version before the trials; recorded in --runs-output, never counted",
+    )
+    parser.add_argument("--runs-output", type=Path, help="also write one row per Infomap run (warmups included) to this CSV")
+    parser.add_argument(
+        "--save-partitions",
+        type=Path,
+        metavar="DIR",
+        help="keep each measured run's top-level partition: one gzip file per network and version",
+    )
+    parser.add_argument(
+        "--infomap-args",
+        default="",
+        help='extra Infomap options for every run, written as --infomap-args="--no-self-links" (recorded per run)',
+    )
     parser.add_argument(
         "--per-source",
         type=int,
@@ -637,6 +897,15 @@ def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     args = parse_args()
     source_names = args.source or list(SOURCES)
+    only_networks = set(args.network or [])
+    if only_networks:
+        unknown = sorted(n for n in only_networks if n.split("/", 1)[0] not in SOURCES)
+        if unknown:
+            sys.exit(f"unknown source in --network: {', '.join(unknown)}")
+        source_names = [s for s in source_names if any(n.split("/", 1)[0] == s for n in only_networks)]
+    extra_args = shlex.split(args.infomap_args)
+    if args.save_partitions and not args.runs_output:
+        sys.exit("--save-partitions needs --runs-output (the partitions are matched to its rows)")
 
     data_root = resolve_data_root(args)
     data_root.mkdir(parents=True, exist_ok=True)
@@ -664,6 +933,12 @@ def main() -> None:
         return
 
     binaries = discover_binaries()
+    if args.versions:
+        wanted = {v.strip() for v in args.versions.split(",") if v.strip()}
+        missing = sorted(wanted - {v for v, _ in binaries})
+        if missing:
+            sys.exit(f"--versions: no build for {', '.join(missing)} in {BIN_DIR}")
+        binaries = [(v, b) for v, b in binaries if v in wanted]
     if not binaries:
         sys.exit(f"No executable Infomap binaries (infomap_v<version>) found in {BIN_DIR}")
     print(f"Found {len(binaries)} Infomap binaries: {', '.join(v for v, _ in binaries)}")
@@ -686,6 +961,10 @@ def main() -> None:
     done = completed_rows(args.output, source_names)
     if done:
         print(f"Resuming: {len(done)} rows already in {args.output}")
+    runlog = RunLog(args.runs_output, args.save_partitions, done)
+    if args.runs_output:
+        print(f"Per-run rows:   {args.runs_output} (warmup {args.warmup} per network)"
+              + (f"; partitions in {args.save_partitions}" if args.save_partitions else ""))
 
     new_file = not args.output.exists() or args.output.stat().st_size == 0
     with open(args.output, "a", newline="", encoding="utf-8") as out:
@@ -697,6 +976,8 @@ def main() -> None:
         for source_name in source_names:
             module = SOURCES[source_name]
             candidates = select_candidates(source_name, module, args)
+            if only_networks:
+                candidates = [d for d in candidates if f"{source_name}/{d.name}" in only_networks]
             print(f"\n=== {source_name}: {len(candidates)} candidate networks ===")
             used = 0  # networks benchmarked from this source, earlier runs included
             for dataset in candidates:
@@ -727,9 +1008,12 @@ def main() -> None:
                 used += 1
                 print(f"  {info.name}: {info.nodes} nodes, {info.edges} edges")
                 for version, binary_path in pending:
-                    print(f"    running {binary_path.name} x{args.trials} trials...")
+                    warm = f" (+{args.warmup} warmup)" if args.warmup else ""
+                    print(f"    running {binary_path.name} x{args.trials} trials{warm}...")
                     try:
-                        row = benchmark_dataset(version, binary_path, info, args.trials, args.timeout)
+                        row = benchmark_dataset(
+                            version, binary_path, info, args.trials, args.timeout, args.warmup, extra_args, runlog
+                        )
                     except Exception as exc:
                         row = dict.fromkeys(FIELDNAMES, "")
                         row.update(
@@ -750,6 +1034,7 @@ def main() -> None:
                     out.flush()
                     os.fsync(out.fileno())
 
+    runlog.close()
     print(f"\nResults in {args.output}")
 
 
