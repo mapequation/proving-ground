@@ -5,9 +5,16 @@ Infomap versions -- so it can be rerun as-is after a bigger run later; nothing
 here is sized to today's 3-dataset pass specifically.
 
 Usage: python generate_report.py [csv_path] [html_out_path] [--features network_features.csv]
+                                 [--runs var_runs.csv ...]
 
 With --features (the output of compute_features.py) the network properties
 become available as axes of the "Who wins where" map.
+
+With --runs (one or more per-run CSVs from run_benchmarks_cluster.py
+--runs-output) the report gets three run-to-run variability views: the
+codelength and module count of every run per network, a map of variability
+against network properties, and runtime/memory noise and the warmup effect
+against network size.
 """
 
 from __future__ import annotations
@@ -184,9 +191,135 @@ def build_chart_data(rows: list[dict], features: dict[str, dict] | None = None) 
     }
 
 
+def build_variability(run_rows: list[dict], labels: list[str]) -> dict:
+    """Run-to-run variability from the per-run CSV (run_benchmarks_cluster.py
+    --runs-output): every measured run per network, the warmup run, and the
+    statistics the charts and tables use. Networks not in the summary CSV are
+    left out; with several Infomap versions in the file the most frequent one
+    is used."""
+    if not run_rows:
+        return {}
+    counts: dict[str, int] = {}
+    for r in run_rows:
+        counts[r["infomap_version"]] = counts.get(r["infomap_version"], 0) + 1
+    version = max(counts, key=counts.get)
+
+    runs: dict[str, dict[str, list]] = {}
+    warm: dict[str, dict] = {}
+    failed: dict[str, int] = {}
+    known = set(labels)
+    for r in run_rows:
+        label = f"{r['source']}/{r['dataset']}"
+        if r["infomap_version"] != version or label not in known:
+            continue
+        if r.get("error") or to_number(r.get("codelength")) is None:
+            failed[label] = failed.get(label, 0) + 1
+            continue
+        values = {
+            "cl": to_number(r["codelength"]),
+            "mod": to_number(r["top_modules"]),
+            "it": to_number(r["infomap_time_s"]),
+            "rt": to_number(r["runtime_s"]),
+            "ram": to_number(r["peak_ram_mb"]),
+        }
+        if r["warmup"] == "True":
+            warm[label] = values
+        else:
+            series = runs.setdefault(label, {k: [] for k in values})
+            for k, v in values.items():
+                series[k].append(v)
+
+    def cv(values: list) -> float | None:
+        # Coefficient of variation in % (population std / mean).
+        v = [x for x in values if x is not None]
+        if len(v) < 2 or not sum(v):
+            return None
+        mean = sum(v) / len(v)
+        return 100 * (sum((x - mean) ** 2 for x in v) / len(v)) ** 0.5 / mean
+
+    def warm_ratio(label: str, key: str) -> float | None:
+        v = [x for x in runs[label][key] if x is not None]
+        w = warm.get(label, {}).get(key)
+        return w / (sum(v) / len(v)) if v and w is not None and sum(v) else None
+
+    stats = {}
+    for label, s in runs.items():
+        cl = s["cl"]
+        best, worst = min(cl), max(cl)
+        mods = [m for m in s["mod"] if m is not None]
+        stats[label] = {
+            "n": len(cl),
+            "failed": failed.get(label, 0),
+            "best": best,
+            "worst": worst,
+            "spread": 100 * (worst - best) / best if best > 0 else None,
+            "cv": cv(cl),
+            # Codelengths are written with 6 significant digits, so equal text
+            # means the same result.
+            "distinct": len({f"{x:.6g}" for x in cl}),
+            "best_share": sum(1 for x in cl if abs(x - best) < 1e-9) / len(cl),
+            "modmin": min(mods) if mods else None,
+            "modmax": max(mods) if mods else None,
+            "modcount": len(set(mods)),
+            "itcv": cv(s["it"]),
+            "rtcv": cv(s["rt"]),
+            "ramcv": cv(s["ram"]),
+            "warm_it": warm_ratio(label, "it"),
+            "warm_rt": warm_ratio(label, "rt"),
+            "warm_ram": warm_ratio(label, "ram"),
+        }
+    return {
+        "version": version,
+        "expected": max((st["n"] for st in stats.values()), default=0),
+        "runs": runs,
+        "stats": stats,
+    }
+
+
 def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
     data_json = json.dumps(chart_data)
+
+    # Run-to-run variability views, only with --runs.
+    var = chart_data.get("variability") or {}
+    var_options = var_sections = ""
+    if var:
+        var_options = """
+          <option value="runs">Run-to-run variability</option>
+          <option value="runmap">What makes runs vary</option>
+          <option value="noise">Runtime and memory noise</option>"""
+        var_sections = f"""
+      <section class="view" data-view="runs">
+        <div class="section-head">
+          <h2 class="section-title">Run-to-run variability <span class="section-note">Infomap {var['version']},
+            {var['expected']} runs per network with different seeds</span></h2>
+          <label class="section-control">Networks ordered
+            <select id="runs-order">
+              <option value="panel">as in the panel (Order by)</option>
+              <option value="desc">largest codelength spread first</option>
+              <option value="asc">smallest codelength spread first</option>
+            </select>
+          </label>
+        </div>
+        <div id="runs-charts" class="chart-grid"></div>
+      </section>
+
+      <section class="view" data-view="runmap">
+        <h2 class="section-title">What makes runs vary <span class="section-note">run-to-run variability of
+          Infomap {var['version']} against network properties</span></h2>
+        <div id="runmap-charts" class="chart-grid"></div>
+      </section>
+
+      <section class="view" data-view="noise">
+        <div class="section-head">
+          <h2 class="section-title">Runtime and memory noise <span class="section-note">variation between the
+            {var['expected']} runs of Infomap {var['version']}, and the warmup run, against network size</span></h2>
+          <label class="section-control">Size axis
+            <select id="noise-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
+          </label>
+        </div>
+        <div id="noise-charts" class="chart-grid"></div>
+      </section>"""
 
     return f"""<!doctype html>
 <html lang="en">
@@ -662,7 +795,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <option value="network">Per network</option>
           <option value="compare">Version comparison</option>
           <option value="winmap">Who wins where</option>
-          <option value="scaling">Scaling with network size</option>
+          <option value="scaling">Scaling with network size</option>{var_options}
           <option value="all">Show all</option>
         </select>
       </div>
@@ -697,6 +830,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         </div>
         <div id="scaling-charts" class="chart-grid"></div>
       </section>
+{var_sections}
     </main>
   </div>
 </div>
@@ -719,6 +853,36 @@ const SPREAD_METRIC = "avg_codelength";
 const UNITS = {{ avg_codelength: "bits", avg_runtime_s: "s", avg_peak_ram_mb: "MB" }};
 // Codelengths closer than this count as the same result (ties).
 const TIE_TOLERANCE = 1e-6;
+
+// Run-to-run variability (only with --runs): every measured run per network
+// and statistics over them, keyed by network label.
+const VAR = CHART_DATA.variability || {{}};
+// [key, label, get(stats)] -- the variability quantities offered as map axes
+// and table columns.
+const VAR_QUANTITIES = [
+  ["spread", "Codelength spread between runs (%)", (s) => s.spread],
+  ["cv", "Codelength variation between runs (CV %)", (s) => s.cv],
+  ["distinct", "Different codelengths among the runs", (s) => s.distinct],
+  ["best_share", "Share of runs reaching the best codelength", (s) => s.best_share],
+  ["modrange", "Top modules: largest ÷ smallest count", (s) => (s.modmin > 0 ? s.modmax / s.modmin : null)],
+  ["modcount", "Different top-module counts among the runs", (s) => s.modcount],
+  ["itcv", "Infomap time variation between runs (CV %)", (s) => s.itcv],
+  ["rtcv", "Total runtime variation between runs (CV %)", (s) => s.rtcv],
+  ["ramcv", "Peak RAM variation between runs (CV %)", (s) => s.ramcv],
+  ["warm_it", "Warmup ÷ mean run, Infomap time", (s) => s.warm_it],
+  ["warm_ram", "Warmup ÷ mean run, peak RAM", (s) => s.warm_ram],
+];
+
+function varStats(label) {{
+  return (VAR.stats || {{}})[label] || null;
+}}
+
+// Fewer measured runs than the most complete network has (still running, or
+// some runs failed).
+function varIncomplete(label) {{
+  const s = varStats(label);
+  return s != null && (s.n < VAR.expected || s.failed > 0);
+}}
 
 const charts = [];
 const selectedSources = new Set(CHART_DATA.sources || []);
@@ -1041,6 +1205,8 @@ function renderSortControls() {{
   ref.innerHTML = CHART_DATA.versions.map((v) => `<option value="${{v}}">Infomap ${{v}}</option>`).join("");
   ref.addEventListener("change", renderCharts);
   document.getElementById("scale-axis").addEventListener("change", renderCharts);
+  document.getElementById("runs-order")?.addEventListener("change", renderCharts);
+  document.getElementById("noise-axis")?.addEventListener("change", renderCharts);
   let thresholdPending = false;
   document.getElementById("cmp-threshold").addEventListener("input", () => {{
     if (thresholdPending) return;
@@ -1270,7 +1436,29 @@ function allColumns() {{
       cols.push({{ label: `${{label}} ${{v}}`, get: (r) => CHART_DATA.extra[col][v][r.i] }});
     }}
   }}
+  if (VAR.stats) cols.push(...varColumns());
   return cols;
+}}
+
+// Run-to-run variability columns (runs, best/worst codelength, every
+// variability quantity), labelled with the version they were measured on.
+function varColumns() {{
+  const v = VAR.version;
+  const stat = (key) => (r) => varStats(r.label)?.[key];
+  return [
+    {{ label: `Runs ${{v}}`, get: stat("n") }},
+    {{ label: `Best codelength of the runs ${{v}}`, get: stat("best") }},
+    {{ label: `Worst codelength of the runs ${{v}}`, get: stat("worst") }},
+    {{ label: `Top modules min ${{v}}`, get: stat("modmin") }},
+    {{ label: `Top modules max ${{v}}`, get: stat("modmax") }},
+    ...VAR_QUANTITIES.map(([, label, get]) => ({{
+      label: `${{label}} ${{v}}`,
+      get: (r) => {{
+        const s = varStats(r.label);
+        return s ? get(s) : null;
+      }},
+    }})),
+  ];
 }}
 
 function cellText(v) {{
@@ -1593,10 +1781,17 @@ function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
 //   refLine                y value of a reference line (0 or 1), optional
 //   tick(v), tip(v, i, y)  axis tick and tooltip text
 //   checkVersions(v)       versions whose trial status marks this point
+// Optional, for charts whose series are not versions (e.g. one per run):
+//   points: true           markers only, no lines between networks
+//   legend: false          no version legend
+//   incomplete(v, i)       marks the point hollow (instead of checkVersions)
+//   yScale, logOn          own y-axis config and state of the log switch
+//   underlay(chart)        drawn below the points (e.g. range bars)
+//   tooltipLabel(item), tooltipFilter(item, n)   tooltip lines
 function buildNetworkChart(box, spec, keep) {{
   const labels = keep.map(([label]) => label);
   const {{ ink, primary, border }} = palette();
-  const canvas = chartFrame(box, spec.title, spec.logSwitch ? spec.log : null);
+  const canvas = chartFrame(box, spec.title, spec.logSwitch ? (spec.logOn ?? spec.log) : null);
 
   const groups = [];
   labels.forEach((label, index) => {{
@@ -1612,7 +1807,9 @@ function buildNetworkChart(box, spec, keep) {{
     const i = keep[ctx.dataIndex]?.[1];
     return {{
       label: labels[ctx.dataIndex],
-      incomplete: spec.checkVersions(version).some((v) => isIncomplete(statusOf(v, i))),
+      incomplete: spec.incomplete
+        ? spec.incomplete(version, i)
+        : spec.checkVersions(version).some((v) => isIncomplete(statusOf(v, i))),
     }};
   }});
 
@@ -1622,7 +1819,7 @@ function buildNetworkChart(box, spec, keep) {{
       const y = spec.get(version, i);
       return spec.log && !(y > 0) ? null : y;
     }}),
-    showLine: true,
+    showLine: !spec.points,
     spanGaps: true,
     fill: false,
     borderColor: withAlpha(ink, 0.45),
@@ -1636,6 +1833,16 @@ function buildNetworkChart(box, spec, keep) {{
   // line and the selected network's marker line.
   const overlay = {{
     id: "overlay",
+    beforeDatasetsDraw(chart) {{
+      if (!spec.underlay) return;
+      const {{ ctx, chartArea: area }} = chart;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+      ctx.clip();
+      spec.underlay(chart);
+      ctx.restore();
+    }},
     afterDatasetsDraw(chart) {{
       const {{ ctx, chartArea: area, scales: {{ x, y }} }} = chart;
       const edge = (index) => (x.getPixelForValue(index - 1) + x.getPixelForValue(index)) / 2;
@@ -1712,7 +1919,7 @@ function buildNetworkChart(box, spec, keep) {{
     }},
   }};
 
-  const yScale = spec.log
+  const yScale = spec.yScale ? {{ grid: {{ color: border }}, ...spec.yScale }} : spec.log
     ? {{ type: "logarithmic", grid: {{ color: border }}, ticks: {{ color: ink, callback: spec.tick || logTick, autoSkip: false }} }}
     : {{ beginAtZero: spec.refLine == null, grid: {{ color: border }}, ticks: {{ color: ink, callback: spec.tick }} }};
   if (spec.refLine != null) Object.assign(yScale, {{ suggestedMin: spec.refLine, suggestedMax: spec.refLine }});
@@ -1727,9 +1934,10 @@ function buildNetworkChart(box, spec, keep) {{
       animation: false,
       interaction: {{ mode: "index", intersect: false }},
       plugins: {{
-        legend: versionLegend(),
+        legend: spec.legend === false ? {{ display: false }} : versionLegend(),
         tooltip: {{
           usePointStyle: true,
+          filter: spec.tooltipFilter,
           callbacks: {{
             title: (items) => (items.length ? labels[items[0].dataIndex] : ""),
             afterTitle: (items) => {{
@@ -1737,7 +1945,7 @@ function buildNetworkChart(box, spec, keep) {{
               const info = CHART_DATA.info[labels[items[0].dataIndex]] || {{}};
               return `${{info.nodes ?? "?"}} nodes · ${{info.edges ?? "?"}} edges`;
             }},
-            label: (item) => `Infomap ${{item.dataset.label}}: ${{spec.tip(item.dataset.label, keep[item.dataIndex][1], item.raw)}}`,
+            label: spec.tooltipLabel || ((item) => `Infomap ${{item.dataset.label}}: ${{spec.tip(item.dataset.label, keep[item.dataIndex][1], item.raw)}}`),
             labelColor: (item) => ({{
               borderColor: palette().surface,
               backgroundColor: sourceColor(sourceOf(labels[item.dataIndex] || "")),
@@ -1811,19 +2019,7 @@ function buildScalingChart(box, metric, title, keep) {{
       .map(([label, i]) => ({{ x: CHART_DATA.info[label][axis], y: value(metric, version, i), label, i }}))
       .filter((p) => p.x > 0 && p.y > 0);
 
-  // Median y in half-decade bins of x, for bins with at least 3 networks.
-  const trend = (pts) => {{
-    const bins = new Map();
-    for (const p of pts) {{
-      const b = Math.floor(Math.log10(p.x) * 2);
-      if (!bins.has(b)) bins.set(b, []);
-      bins.get(b).push(p);
-    }}
-    return [...bins.entries()]
-      .sort((a, b) => a[0] - b[0])
-      .filter(([, list]) => list.length >= 3)
-      .map(([, list]) => ({{ x: 10 ** median(list.map((p) => Math.log10(p.x))), y: median(list.map((p) => p.y)), n: list.length }}));
-  }};
+  const trend = medianTrend;
 
   const styling = pointStyling((ctx) => {{
     const p = ctx.raw;
@@ -1981,6 +2177,15 @@ function axisOptions() {{
   for (const [col, label] of CHART_DATA.featureColumns || []) {{
     opts.push([`feat:${{col}}`, "Network properties", label, (l) => (CHART_DATA.features[l] || {{}})[col]]);
   }}
+  if (VAR.stats) {{
+    const group = `Run variability — Infomap ${{VAR.version}}`;
+    for (const [key, label, get] of VAR_QUANTITIES) {{
+      opts.push([`var:${{key}}`, group, label, (l) => {{
+        const s = varStats(l);
+        return s ? get(s) : null;
+      }}]);
+    }}
+  }}
   opts.push(["diff:rel", "A vs B", "Relative codelength difference (%)", (l, i) => winValues(i)?.rel]);
   opts.push(["diff:abs", "A vs B", "Codelength difference A − B (bits)", (l, i) => winValues(i)?.diff]);
   for (const v of CHART_DATA.versions) {{
@@ -2117,22 +2322,159 @@ function tickLabel(v) {{
   return Math.abs(v) >= 1000 ? sign + formatCount(Math.abs(v)) : sign + `${{+Math.abs(v).toPrecision(2)}}`;
 }}
 
-// The axis control that triggered a redraw ({{axis, which, map}}); focus goes
-// back to it afterwards, so arrow keys keep stepping through its list.
+// The axis control that triggered a redraw ({{grid, axis, which, map}}); focus
+// goes back to it afterwards, so arrow keys keep stepping through its list.
 let winFocus = null;
 
 function rememberWinFocus(el, axis, which) {{
-  const boxes = [...document.querySelectorAll("#winmap-charts .chart-box")];
-  winFocus = {{ axis, which, map: Math.max(0, boxes.indexOf(el.closest(".chart-box"))) }};
+  const grid = el.closest(".chart-grid");
+  const boxes = [...grid.querySelectorAll(".chart-box")];
+  winFocus = {{ grid: grid.id, axis, which, map: Math.max(0, boxes.indexOf(el.closest(".chart-box"))) }};
 }}
 
 function restoreWinFocus() {{
   if (!winFocus) return;
-  const {{ axis, which, map }} = winFocus;
+  const {{ grid, axis, which, map }} = winFocus;
   winFocus = null;
-  const controls = document.querySelectorAll(`#winmap-charts .axis-ctl-${{axis}}`);
+  const controls = document.querySelectorAll(`#${{grid}} .axis-ctl-${{axis}}`);
   const ctl = controls[Math.min(map, controls.length - 1)];
   ctl?.querySelectorAll("select")[which === "scale" ? 1 : 0]?.focus({{ preventScroll: true }});
+}}
+
+// Map points from rows {{rx, ry, ...}}: the scale per axis (the state's choice,
+// or the default for the quantity), the plotted x/y, and the axis ranges.
+// state: {{xscale, yscale}}; a plain log axis leaves out values <= 0.
+function placePoints(rows, state, xLabel, yLabel) {{
+  const axisSetup = (key, label, values) => {{
+    const scale = state[key + "scale"] || defaultScale(values);
+    return {{ key, label, scale, c: scale === "symlog" ? symlogConstant(values) : null }};
+  }};
+  const ax = axisSetup("x", xLabel, rows.map((r) => r.rx));
+  const ay = axisSetup("y", yLabel, rows.map((r) => r.ry));
+  const place = (v, a) => (a.scale === "symlog" ? symlog(v, a.c) : v);
+
+  const points = [];
+  let hidden = 0;
+  for (const r of rows) {{
+    if ((ax.scale === "log" && !(r.rx > 0)) || (ay.scale === "log" && !(r.ry > 0))) {{
+      hidden++;
+      continue;
+    }}
+    points.push({{ ...r, x: place(r.rx, ax), y: place(r.ry, ay) }});
+  }}
+  if (!points.length) {{
+    // Every network has a value <= 0 on a log axis: switch that axis to
+    // symlog rather than showing an empty map without its axis controls.
+    if (ax.scale === "log") state.xscale = "symlog";
+    if (ay.scale === "log") state.yscale = "symlog";
+    return placePoints(rows, state, xLabel, yLabel);
+  }}
+
+  const range = (values, a) => {{
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    if (a.scale === "log") return [lo / 1.25, hi * 1.25];
+    const pad = (hi - lo) * 0.04 || Math.abs(hi) * 0.1 || 1;
+    // Quantities that cannot be negative do not get an axis below zero.
+    return [lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi + pad];
+  }};
+  ax.range = range(points.map((p) => p.x), ax);
+  ay.range = range(points.map((p) => p.y), ay);
+  return {{ ax, ay, points, hidden }};
+}}
+
+// A linear axis over symlog-transformed values, with ticks at round real
+// values (0, ±c, ±10c, ...) labelled with those real values.
+function symlogAxis(c) {{
+  return {{
+    type: "linear",
+    afterBuildTicks: (scale) => {{
+      scale.ticks = symlogTicks(scale.min, scale.max, c).map((v) => ({{ value: symlog(v, c) }}));
+    }},
+    ticks: {{ color: palette().ink, autoSkip: false, callback: (t) => tickLabel(symexp(t, c)) }},
+  }};
+}}
+
+// Chart.js axis for a map axis from placePoints.
+function mapAxis(a) {{
+  const {{ ink, border }} = palette();
+  const [min, max] = a.range;
+  const base = {{
+    grid: {{ color: border }},
+    // Off on screen, where the axis dropdowns name the axes; exportPng draws it.
+    title: {{ display: false, text: `${{a.label}}${{a.scale === "linear" ? "" : ` (${{a.scale}})`}}`, color: ink }},
+  }};
+  if (a.scale === "log") {{
+    return {{ ...base, type: "logarithmic", min, max, ticks: {{ color: ink, callback: logTick, autoSkip: false }} }};
+  }}
+  if (a.scale === "symlog") return {{ ...base, ...symlogAxis(a.c), min, max }};
+  // Same range in every map of a split; linear axes may round it outwards
+  // to clean tick values (identical rounding, so the maps still match).
+  return {{
+    ...base,
+    type: "linear",
+    suggestedMin: min,
+    suggestedMax: max,
+    // Plain numbers with a decimal point (not the browser's locale format).
+    ticks: {{ color: ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }},
+  }};
+}}
+
+// Keeps the axis dropdowns aligned with the plot area when the chart resizes:
+// Y just above the y-axis, X centred under the plot.
+const placeAxisControls = {{
+  id: "placeAxisControls",
+  afterLayout(c) {{
+    const wrap = c.canvas.parentElement;
+    const y = wrap.previousElementSibling;
+    const x = wrap.nextElementSibling;
+    if (y?.classList.contains("axis-ctl-y")) y.style.marginLeft = `${{Math.max(0, c.chartArea.left - 40)}}px`;
+    if (x?.classList.contains("axis-ctl-x")) {{
+      x.style.paddingLeft = `${{c.chartArea.left}}px`;
+      x.style.paddingRight = `${{c.width - c.chartArea.right}}px`;
+    }}
+  }},
+}};
+
+// Axis dropdowns of a map, outside the canvas so they never cover its
+// tooltip: Y above the plot, X below it, each with its scale. A change is
+// stored in *state* ({{x, xscale, y, yscale}}) and redraws via rerender().
+function addAxisControls(chart, ax, ay, state, rerender) {{
+  chart.$exportAxisTitles = true;
+  const wrap = chart.canvas.parentElement;
+  for (const [a, cls] of [[ax, "axis-ctl-x"], [ay, "axis-ctl-y"]]) {{
+    const ctl = document.createElement("span");
+    ctl.className = `axis-ctl ${{cls}}`;
+    const scaleOptions = ["linear", "log", "symlog"]
+      .map((s) => `<option value="${{s}}" ${{s === a.scale ? "selected" : ""}}>${{s}}</option>`)
+      .join("");
+    ctl.innerHTML = `${{axisSelectHtml(state[a.key])}}<select class="axis-scale">${{scaleOptions}}</select>`;
+    const [quantity, scale] = ctl.querySelectorAll("select");
+    quantity.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis`);
+    scale.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis scale`);
+    quantity.addEventListener("change", (e) => {{
+      state[a.key] = e.target.value;
+      state[a.key + "scale"] = null;  // the new quantity starts on its default scale
+      rememberWinFocus(e.target, a.key, "quantity");
+      rerender();
+    }});
+    scale.addEventListener("change", (e) => {{
+      state[a.key + "scale"] = e.target.value;
+      rememberWinFocus(e.target, a.key, "scale");
+      rerender();
+    }});
+    if (a.key === "y") wrap.before(ctl);
+    else wrap.after(ctl);
+  }}
+  placeAxisControls.afterLayout(chart);
+}}
+
+// Note under a map on how its symlog axes are drawn ("" if none).
+function symlogNote(axes) {{
+  return axes
+    .filter((a) => a.scale === "symlog")
+    .map((a) => `${{a.key.toUpperCase()}} symlog: linear within ±${{tickLabel(a.c)}} of zero, logarithmic beyond`)
+    .join("; ");
 }}
 
 // Rebuilds only the 2D map(s) (their controls changed); the other charts stay.
@@ -2172,45 +2514,8 @@ function renderWinMap() {{
     return;
   }}
 
-  // Scale per axis: the user's choice, or the default for the quantity.
-  const axisSetup = (key, label, values) => {{
-    const scale = winState[key + "scale"] || defaultScale(values);
-    return {{ key, label, scale, c: scale === "symlog" ? symlogConstant(values) : null }};
-  }};
-  const ax = axisSetup("x", xLabel, rows.map((r) => r.rx));
-  const ay = axisSetup("y", yLabel, rows.map((r) => r.ry));
-  const place = (v, a) => (a.scale === "symlog" ? symlog(v, a.c) : v);
-
-  // Only a plain log axis has to leave out values <= 0.
-  const points = [];
-  let hidden = 0;
-  for (const r of rows) {{
-    if ((ax.scale === "log" && !(r.rx > 0)) || (ay.scale === "log" && !(r.ry > 0))) {{
-      hidden++;
-      continue;
-    }}
-    points.push({{ ...r, x: place(r.rx, ax), y: place(r.ry, ay) }});
-  }}
-  if (!points.length) {{
-    // Every network has a value <= 0 on a log axis: switch that axis to
-    // symlog rather than showing an empty map without its axis controls.
-    if (ax.scale === "log") winState.xscale = "symlog";
-    if (ay.scale === "log") winState.yscale = "symlog";
-    renderWinMap();
-    return;
-  }}
-
-  // Shared by every map of a split, so the maps can be compared directly.
-  const range = (values, a) => {{
-    const lo = Math.min(...values);
-    const hi = Math.max(...values);
-    if (a.scale === "log") return [lo / 1.25, hi * 1.25];
-    const pad = (hi - lo) * 0.04 || Math.abs(hi) * 0.1 || 1;
-    // Quantities that cannot be negative do not get an axis below zero.
-    return [lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi + pad];
-  }};
-  ax.range = range(points.map((p) => p.x), ax);
-  ay.range = range(points.map((p) => p.y), ay);
+  // Ranges are shared by every map of a split, so they compare directly.
+  const {{ ax, ay, points, hidden }} = placePoints(rows, winState, xLabel, yLabel);
   const shared = {{ ax, ay, hidden, total: points.length }};
 
   const groups = winGroups(points);
@@ -2219,10 +2524,7 @@ function renderWinMap() {{
     if (subset.length) buildWinMap(addBox(container, groups.length === 1), subset, shared, name);
   }}
   // One explanation for all maps, below them, so the maps stay the same size.
-  const symNote = [ax, ay]
-    .filter((a) => a.scale === "symlog")
-    .map((a) => `${{a.key.toUpperCase()}} symlog: linear within ±${{tickLabel(a.c)}} of zero, logarithmic beyond`)
-    .join("; ");
+  const symNote = symlogNote([ax, ay]);
   const note = document.createElement("p");
   note.className = "win-note win-note-shared";
   note.innerHTML = `Better = lower ${{winState.basis}} codelength: orange = Infomap ${{winState.a}} better,
@@ -2271,56 +2573,6 @@ function buildWinMap(box, points, shared, group) {{
   }};
 
   const faded = (p) => highlightedSource && sourceOf(p.label) !== highlightedSource;
-  const axis = (a) => {{
-    const [min, max] = a.range;
-    const base = {{
-      grid: {{ color: border }},
-      // Off on screen, where the axis dropdowns name the axes; exportPng draws it.
-      title: {{ display: false, text: `${{a.label}}${{a.scale === "linear" ? "" : ` (${{a.scale}})`}}`, color: ink }},
-    }};
-    if (a.scale === "log") {{
-      return {{ ...base, type: "logarithmic", min, max, ticks: {{ color: ink, callback: logTick, autoSkip: false }} }};
-    }}
-    if (a.scale === "symlog") {{
-      // A linear axis over the transformed values, with ticks at round real
-      // values (0, ±c, ±10c, ...) labelled with those real values.
-      return {{
-        ...base,
-        type: "linear",
-        min,
-        max,
-        afterBuildTicks: (scale) => {{
-          scale.ticks = symlogTicks(scale.min, scale.max, a.c).map((v) => ({{ value: symlog(v, a.c) }}));
-        }},
-        ticks: {{ color: ink, autoSkip: false, callback: (t) => tickLabel(symexp(t, a.c)) }},
-      }};
-    }}
-    // Same range in every map of a split; linear axes may round it outwards
-    // to clean tick values (identical rounding, so the maps still match).
-    return {{
-      ...base,
-      type: "linear",
-      suggestedMin: min,
-      suggestedMax: max,
-      // Plain numbers with a decimal point (not the browser's locale format).
-      ticks: {{ color: ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }},
-    }};
-  }};
-  // Keeps the axis dropdowns aligned with the plot area when the chart resizes:
-  // Y just above the y-axis, X centred under the plot.
-  const placeAxisControls = {{
-    id: "placeAxisControls",
-    afterLayout(c) {{
-      const wrap = c.canvas.parentElement;
-      const y = wrap.previousElementSibling;
-      const x = wrap.nextElementSibling;
-      if (y?.classList.contains("axis-ctl-y")) y.style.marginLeft = `${{Math.max(0, c.chartArea.left - 40)}}px`;
-      if (x?.classList.contains("axis-ctl-x")) {{
-        x.style.paddingLeft = `${{c.chartArea.left}}px`;
-        x.style.paddingRight = `${{c.width - c.chartArea.right}}px`;
-      }}
-    }},
-  }};
   const chart = new Chart(canvas, {{
     type: "scatter",
     data: {{
@@ -2365,40 +2617,12 @@ function buildWinMap(box, points, shared, group) {{
         }},
         zoom: zoomOptions(),
       }},
-      scales: {{ x: axis(ax), y: axis(ay) }},
+      scales: {{ x: mapAxis(ax), y: mapAxis(ay) }},
     }},
   }});
 
-  // Axis dropdowns, outside the canvas so they never cover its tooltip: Y
-  // above the plot, X below it, each with its scale. Every map of a split
-  // shares the axes, so a change redraws all of them.
-  chart.$exportAxisTitles = true;
-  const wrap = canvas.parentElement;
-  for (const [a, cls] of [[ax, "axis-ctl-x"], [ay, "axis-ctl-y"]]) {{
-    const ctl = document.createElement("span");
-    ctl.className = `axis-ctl ${{cls}}`;
-    const scaleOptions = ["linear", "log", "symlog"]
-      .map((s) => `<option value="${{s}}" ${{s === a.scale ? "selected" : ""}}>${{s}}</option>`)
-      .join("");
-    ctl.innerHTML = `${{axisSelectHtml(winState[a.key])}}<select class="axis-scale">${{scaleOptions}}</select>`;
-    const [quantity, scale] = ctl.querySelectorAll("select");
-    quantity.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis`);
-    scale.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis scale`);
-    quantity.addEventListener("change", (e) => {{
-      winState[a.key] = e.target.value;
-      winState[a.key + "scale"] = null;  // the new quantity starts on its default scale
-      rememberWinFocus(e.target, a.key, "quantity");
-      renderWinMap();
-    }});
-    scale.addEventListener("change", (e) => {{
-      winState[a.key + "scale"] = e.target.value;
-      rememberWinFocus(e.target, a.key, "scale");
-      renderWinMap();
-    }});
-    if (a.key === "y") wrap.before(ctl);
-    else wrap.after(ctl);
-  }}
-  placeAxisControls.afterLayout(chart);
+  // Every map of a split shares the axes, so a change redraws all of them.
+  addAxisControls(chart, ax, ay, winState, renderWinMap);
 
   // Legend: the three categories with this map's counts (the explanation is
   // shared, below all maps).
@@ -2436,6 +2660,543 @@ function buildWinMap(box, points, shared, group) {{
   attachInteractions(chart, box, title, labelAt, null);
 }}
 
+// Median y in half-decade bins of x, for bins with at least 3 networks.
+function medianTrend(pts) {{
+  const bins = new Map();
+  for (const p of pts) {{
+    const b = Math.floor(Math.log10(p.x) * 2);
+    if (!bins.has(b)) bins.set(b, []);
+    bins.get(b).push(p);
+  }}
+  return [...bins.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([, list]) => list.length >= 3)
+    .map(([, list]) => ({{ x: 10 ** median(list.map((p) => Math.log10(p.x))), y: median(list.map((p) => p.y)), n: list.length }}));
+}}
+
+// Destroys the charts inside *container* and empties it (the other charts stay).
+function clearCharts(container) {{
+  for (const c of [...charts]) {{
+    if (container.contains(c.canvas)) {{
+      charts.splice(charts.indexOf(c), 1);
+      c.destroy();
+    }}
+  }}
+  container.innerHTML = "";
+}}
+
+// Spearman rank correlation of two equally long lists (ties get mean ranks).
+function spearman(xs, ys) {{
+  const ranks = (v) => {{
+    const order = v.map((x, k) => [x, k]).sort((a, b) => a[0] - b[0]);
+    const r = new Array(v.length);
+    for (let s = 0; s < order.length; ) {{
+      let e = s;
+      while (e + 1 < order.length && order[e + 1][0] === order[s][0]) e++;
+      for (let k = s; k <= e; k++) r[order[k][1]] = (s + e) / 2;
+      s = e + 1;
+    }}
+    return r;
+  }};
+  const rx = ranks(xs);
+  const ry = ranks(ys);
+  const n = xs.length;
+  const mx = rx.reduce((a, b) => a + b, 0) / n;
+  const my = ry.reduce((a, b) => a + b, 0) / n;
+  let sxy = 0, sxx = 0, syy = 0;
+  for (let k = 0; k < n; k++) {{
+    sxy += (rx[k] - mx) * (ry[k] - my);
+    sxx += (rx[k] - mx) ** 2;
+    syy += (ry[k] - my) ** 2;
+  }}
+  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null;
+}}
+
+// ------------------------------------------------- run-to-run variability
+
+// Log/symlog switch of the two per-run charts.
+const runLog = {{ cl: true, mod: true }};
+
+// Networks with runs, in the order chosen in the section header: as in the
+// panel, or by codelength spread inside the panel's groups.
+function runsKeep(keep) {{
+  const rows = keep.filter(([label]) => varStats(label));
+  const order = document.getElementById("runs-order").value;
+  if (order === "panel") return rows;
+  const dir = order === "asc" ? 1 : -1;
+  return rows
+    .map((r, n) => ({{ r, n, s: varStats(r[0]).spread, g: groupRank(r[0]) }}))
+    .sort((a, b) => {{
+      if (a.g !== b.g) return a.g - b.g;
+      if (a.s == null) return b.s == null ? a.n - b.n : 1;  // no value: last
+      if (b.s == null) return -1;
+      return dir * (a.s - b.s) || a.n - b.n;
+    }})
+    .map(({{ r }}) => r);
+}}
+
+// Vertical bar from the lowest to the highest run of each network in view.
+function runRangeBars(chart) {{
+  const {{ ctx, chartArea: area, scales: {{ x, y }} }} = chart;
+  ctx.lineWidth = 4;
+  ctx.lineCap = "round";
+  chart.data.labels.forEach((label, n) => {{
+    const px = x.getPixelForValue(n);
+    if (px < area.left - 4 || px > area.right + 4) return;
+    const values = chart.data.datasets
+      .filter((ds, k) => chart.isDatasetVisible(k))
+      .map((ds) => ds.data[n])
+      .filter((v) => v != null);
+    if (values.length < 2) return;
+    const lo = Math.min(...values);
+    const hi = Math.max(...values);
+    if (hi === lo) return;
+    const source = sourceOf(label);
+    const faded = highlightedSource && source !== highlightedSource;
+    ctx.strokeStyle = withAlpha(sourceColor(source), faded ? 0.1 : 0.35);
+    ctx.beginPath();
+    ctx.moveTo(px, y.getPixelForValue(lo));
+    ctx.lineTo(px, y.getPixelForValue(hi));
+    ctx.stroke();
+  }});
+}}
+
+// "Run-to-run variability": every run of every network as a dot, the
+// network's range as a bar behind them.
+function renderRunCharts(keep) {{
+  const container = document.getElementById("runs-charts");
+  const rows = runsKeep(keep);
+  if (!rows.length) {{
+    container.innerHTML = '<p class="empty">No network with per-run results matches the current filters.</p>';
+    return;
+  }}
+  const runs = Array.from({{ length: VAR.expected }}, (_, k) => String(k + 1));
+  const runsOf = (i) => VAR.runs[CHART_DATA.datasets[i]];
+  const statsOf = (i) => varStats(CHART_DATA.datasets[i]);
+  const common = {{
+    versions: runs,
+    points: true,
+    legend: false,
+    checkVersions: () => [],
+    incomplete: (run, i) => varIncomplete(CHART_DATA.datasets[i]),
+    underlay: runRangeBars,
+    // One tooltip block per network, not one line per run.
+    tooltipFilter: (item, n) => n === 0,
+  }};
+  const runsLine = (s) =>
+    `${{s.n}} run${{s.n === 1 ? "" : "s"}}${{s.n < VAR.expected ? ` of ${{VAR.expected}} so far` : ""}}${{s.failed ? ` · ${{s.failed}} failed` : ""}}`;
+
+  // Codelength as % above the network's best run: 0 = best; symlog by
+  // default, since many runs hit exactly the best value.
+  const pct = (i, k) => {{
+    const r = runsOf(i);
+    const s = statsOf(i);
+    const v = r?.cl[k];
+    return v == null || !(s.best > 0) ? null : (100 * (v - s.best)) / s.best;
+  }};
+  const allPct = rows.flatMap(([, i]) => runsOf(i).cl.map((_, k) => pct(i, k))).filter((v) => v != null);
+  const c = symlogConstant(allPct);
+  const clBox = addBox(container, true);
+  const buildCl = () =>
+    buildNetworkChart(clBox, {{
+      ...common,
+      key: "runs:cl",
+      title: "Codelength of each run (% above the network's best run)",
+      get: (run, i) => {{
+        const v = pct(i, +run - 1);
+        return v == null ? null : runLog.cl ? symlog(v, c) : v;
+      }},
+      logOn: runLog.cl,
+      logSwitch: (on) => {{
+        runLog.cl = on;
+        buildCl();
+      }},
+      yScale: runLog.cl
+        ? {{ ...symlogAxis(c), beginAtZero: true }}
+        : {{ beginAtZero: true, ticks: {{ color: palette().ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }} }},
+      tooltipLabel: (item) => {{
+        const s = statsOf(rows[item.dataIndex][1]);
+        const share = Math.round(s.best_share * s.n);
+        return [
+          runsLine(s),
+          `best ${{formatValue(s.best)}} bits · worst ${{formatValue(s.worst)}} bits (+${{(s.spread ?? 0).toFixed(3)}}%)`,
+          `${{s.distinct}} different codelength${{s.distinct === 1 ? "" : "s"}} · best reached in ${{share}} of ${{s.n}} runs`,
+        ];
+      }},
+      tableColumns: [
+        {{ label: `Runs ${{VAR.version}}`, get: (r) => varStats(r.label)?.n }},
+        {{ label: "Best codelength (bits)", get: (r) => varStats(r.label)?.best }},
+        {{ label: "Worst codelength (bits)", get: (r) => varStats(r.label)?.worst }},
+        {{ label: "Spread (%)", get: (r) => varStats(r.label)?.spread }},
+        {{ label: "Different codelengths", get: (r) => varStats(r.label)?.distinct }},
+        {{ label: "Share of runs at the best", get: (r) => varStats(r.label)?.best_share }},
+      ],
+    }}, rows);
+  buildCl();
+
+  const modBox = addBox(container, true);
+  const buildMod = () =>
+    buildNetworkChart(modBox, {{
+      ...common,
+      key: "runs:mod",
+      title: "Top modules found in each run",
+      get: (run, i) => runsOf(i)?.mod[+run - 1] ?? null,
+      log: runLog.mod,
+      logSwitch: (on) => {{
+        runLog.mod = on;
+        buildMod();
+      }},
+      tooltipLabel: (item) => {{
+        const s = statsOf(rows[item.dataIndex][1]);
+        return [
+          runsLine(s),
+          s.modmin === s.modmax
+            ? `${{s.modmin}} top modules in every run`
+            : `${{s.modmin}}–${{s.modmax}} top modules (${{s.modcount}} different counts)`,
+        ];
+      }},
+      tableColumns: [
+        {{ label: `Runs ${{VAR.version}}`, get: (r) => varStats(r.label)?.n }},
+        {{ label: "Top modules min", get: (r) => varStats(r.label)?.modmin }},
+        {{ label: "Top modules max", get: (r) => varStats(r.label)?.modmax }},
+        {{ label: "Different top-module counts", get: (r) => varStats(r.label)?.modcount }},
+      ],
+    }}, rows);
+  buildMod();
+
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  note.innerHTML = `Each dot is one run of Infomap ${{VAR.version}} (different seed); the bar spans the lowest to the
+    highest run. Hollow dots: fewer than ${{VAR.expected}} runs so far (with “Mark incomplete runs”).
+    ${{runLog.cl ? `Codelength axis symlog: linear within ±${{tickLabel(c)}} % of zero, logarithmic beyond. ` : ""}}
+    ${{rows.length}} networks shown.`;
+  container.appendChild(note);
+}}
+
+// "What makes runs vary": one point per network, placed by two chosen
+// quantities (network properties or variability), coloured by source.
+const varMapState = {{ x: "net:edges", xscale: null, y: "var:spread", yscale: null }};
+
+function renderVarMap() {{
+  const container = document.getElementById("runmap-charts");
+  if (!container) return;
+  clearCharts(container);
+  const keep = orderedDatasets().filter(([label]) => varStats(label));
+  if (!keep.length) {{
+    container.innerHTML = '<p class="empty">No network with per-run results matches the current filters.</p>';
+    return;
+  }}
+  const [, , xLabel, getX] = axisOption(varMapState.x);
+  const [, , yLabel, getY] = axisOption(varMapState.y);
+  const rows = [];
+  let missing = 0;
+  for (const [label, i] of keep) {{
+    const x = getX(label, i);
+    const y = getY(label, i);
+    if (x == null || y == null || !Number.isFinite(+x) || !Number.isFinite(+y)) {{
+      missing++;
+      continue;
+    }}
+    rows.push({{ rx: +x, ry: +y, label, i }});
+  }}
+  if (!rows.length) {{
+    container.innerHTML = '<p class="empty">No network has values for both axes.</p>';
+    return;
+  }}
+  const {{ ax, ay, points, hidden }} = placePoints(rows, varMapState, xLabel, yLabel);
+  const box = addBox(container, true);
+  const title = `${{yLabel}} vs ${{xLabel}}`;
+  const canvas = chartFrame(box, title, null);
+  const {{ surface }} = palette();
+  const styling = pointStyling((ctx) => (ctx.raw?.label ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label) }} : null));
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{ datasets: [{{ label: "networks", data: points, ...styling }}] }},
+    plugins: [placeAxisControls],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          callbacks: {{
+            title: (items) => (items.length ? items[0].raw.label : ""),
+            afterTitle: (items) => {{
+              if (!items.length) return "";
+              const info = CHART_DATA.info[items[0].raw.label];
+              return `${{formatCount(info.nodes)}} nodes · ${{formatCount(info.edges)}} edges · ${{info.directed ? "directed" : "undirected"}}`;
+            }},
+            label: (item) => {{
+              const p = item.raw;
+              const s = varStats(p.label);
+              return [
+                `${{ax.label}}: ${{formatValue(p.rx)}}`,
+                `${{ay.label}}: ${{formatValue(p.ry)}}`,
+                `codelength spread ${{(s.spread ?? 0).toFixed(3)}}% · ${{s.distinct}} different in ${{s.n}} runs`,
+              ];
+            }},
+            labelColor: (item) => ({{ borderColor: surface, backgroundColor: sourceColor(sourceOf(item.raw.label)) }}),
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{ x: mapAxis(ax), y: mapAxis(ay) }},
+    }},
+  }});
+  addAxisControls(chart, ax, ay, varMapState, renderVarMap);
+
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false);
+    return hit.length ? chart.data.datasets[0].data[hit[0].index].label : null;
+  }};
+  chart.$table = {{
+    key: "runmap",
+    title,
+    columns: [
+      {{ label: ax.label, get: (r) => r.p.rx }},
+      {{ label: ay.label, get: (r) => r.p.ry }},
+    ],
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      return points
+        .filter((p) => p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max)
+        .map((p) => ({{ label: p.label, i: p.i, p }}));
+    }},
+  }};
+  attachInteractions(chart, box, title, labelAt, null);
+
+  // Rank correlation: does the y quantity tend to rise with the x quantity?
+  const rho = rows.length >= 3 ? spearman(rows.map((r) => r.rx), rows.map((r) => r.ry)) : null;
+  const symNote = symlogNote([ax, ay]);
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  note.innerHTML = `Colour = source. ${{rho == null ? "" : `Spearman rank correlation ρ = ${{rho.toFixed(2)}} over the
+    ${{rows.length}} networks with both values (+1: always rises together, 0: no monotone relation, −1: opposite). `}}
+    ${{symNote ? symNote + ". " : ""}}${{points.length}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis — choose symlog to show them)` : ""}}${{missing ? `; ${{missing}} without a value for these axes` : ""}}.`;
+  container.appendChild(note);
+  restoreWinFocus();
+}}
+
+// Network size (log x) against one value per network, with a median trend.
+// spec: key, title, get(label) -> y, scale ("log" | "symlog" | "linear"),
+// unit, refLine (optional y of a reference line), columns (table).
+function buildSizeScatter(box, spec, keep) {{
+  const axis = document.getElementById("noise-axis").value;
+  const {{ ink, primary, border, surface }} = palette();
+  const canvas = chartFrame(box, spec.title, null);
+  let hidden = 0;
+  const raw = [];
+  for (const [label, i] of keep) {{
+    const rx = CHART_DATA.info[label][axis];
+    const ry = spec.get(label);
+    if (!(rx > 0) || ry == null || !Number.isFinite(ry)) continue;
+    if (spec.scale === "log" && !(ry > 0)) {{
+      hidden++;
+      continue;
+    }}
+    raw.push({{ rx, ry, label, i }});
+  }}
+  const c = spec.scale === "symlog" ? symlogConstant(raw.map((p) => p.ry)) : null;
+  const ty = (v) => (c ? symlog(v, c) : v);
+  const points = raw.map((p) => ({{ ...p, x: p.rx, y: ty(p.ry) }}));
+  const trend = medianTrend(raw.map((p) => ({{ x: p.rx, y: p.ry }}))).map((t) => ({{ ...t, ry: t.y, y: ty(t.y) }}));
+  const styling = pointStyling((ctx) => (ctx.raw?.label ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label) }} : null));
+
+  const refLine = {{
+    id: "refLine",
+    beforeDatasetsDraw(chart) {{
+      if (spec.refLine == null) return;
+      const {{ ctx, chartArea: area, scales: {{ y }} }} = chart;
+      const py = y.getPixelForValue(ty(spec.refLine));
+      if (py < area.top || py > area.bottom) return;
+      ctx.save();
+      // Dashed, so it is not mistaken for the (solid) median trend.
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(area.left, py);
+      ctx.lineTo(area.right, py);
+      ctx.stroke();
+      ctx.restore();
+    }},
+  }};
+  const yScale =
+    spec.scale === "log"
+      ? {{ type: "logarithmic", ticks: {{ color: ink, callback: logTick, autoSkip: false }} }}
+      : spec.scale === "symlog"
+        ? {{ ...symlogAxis(c), beginAtZero: true }}
+        : {{ beginAtZero: true, ticks: {{ color: ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }} }};
+
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{
+      datasets: [
+        {{ label: "networks", data: points, ...styling }},
+        {{
+          label: "median trend",
+          isTrend: true,
+          data: trend,
+          type: "line",
+          showLine: true,
+          pointRadius: 0,
+          pointHoverRadius: 4,
+          pointBackgroundColor: primary,
+          pointBorderColor: primary,
+          borderColor: primary,
+          borderWidth: 2,
+        }},
+      ],
+    }},
+    plugins: [refLine],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{
+          display: true,
+          position: "top",
+          labels: {{
+            color: primary,
+            filter: (item) => item.datasetIndex === 1,
+            generateLabels: (ch) => [{{
+              text: "median trend",
+              datasetIndex: 1,
+              pointStyle: "line",
+              strokeStyle: primary,
+              fillStyle: primary,
+              lineWidth: 2,
+              fontColor: primary,
+              hidden: !ch.isDatasetVisible(1),
+            }}],
+            usePointStyle: true,
+          }},
+        }},
+        tooltip: {{
+          callbacks: {{
+            title: (items) => (items.length ? (items[0].dataset.isTrend ? "Median trend" : items[0].raw.label) : ""),
+            label: (item) =>
+              item.dataset.isTrend
+                ? `${{formatValue(item.raw.ry)}} ${{spec.unit}} at ~${{formatCount(item.raw.x)}} ${{axis}} (median of ${{item.raw.n}} networks)`
+                : `${{formatValue(item.raw.ry)}} ${{spec.unit}} · ${{formatCount(item.raw.rx)}} ${{axis}}`,
+            labelColor: (item) =>
+              item.dataset.isTrend
+                ? {{ borderColor: primary, backgroundColor: primary }}
+                : {{ borderColor: surface, backgroundColor: sourceColor(sourceOf(item.raw.label)) }},
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{
+        x: {{
+          type: "logarithmic",
+          grid: {{ color: border }},
+          ticks: {{ color: ink, callback: logTick, autoSkip: false }},
+          title: {{ display: true, text: `Number of ${{axis}} (log)`, color: ink }},
+        }},
+        y: {{
+          grid: {{ color: border }},
+          title: {{ display: true, text: `${{spec.unit}}${{spec.scale === "linear" ? "" : ` (${{spec.scale}})`}}`, color: ink }},
+          ...yScale,
+        }},
+      }},
+    }},
+  }});
+
+  const labelAt = (e) => {{
+    const hit = chart
+      .getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false)
+      .filter((h) => h.datasetIndex === 0);
+    return hit.length ? points[hit[0].index].label : null;
+  }};
+  chart.$table = {{
+    key: spec.key,
+    title: spec.title,
+    columns: spec.columns,
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      return points
+        .filter((p) => p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max)
+        .map((p) => ({{ label: p.label, i: p.i }}));
+    }},
+  }};
+  attachInteractions(chart, box, spec.title, labelAt, null);
+  if (hidden) {{
+    const note = document.createElement("p");
+    note.className = "win-note";
+    note.textContent = `${{hidden}} network${{hidden === 1 ? "" : "s"}} with a value of 0 left out (log axis).`;
+    box.appendChild(note);
+  }}
+}}
+
+// "Runtime and memory noise": how much the measurements vary between runs
+// of the same network, and how the warmup run compares, against size.
+function renderNoiseCharts(keep) {{
+  const container = document.getElementById("noise-charts");
+  const rows = keep.filter(([label]) => varStats(label));
+  if (!rows.length) {{
+    container.innerHTML = '<p class="empty">No network with per-run results matches the current filters.</p>';
+    return;
+  }}
+  const stat = (key) => (label) => varStats(label)?.[key] ?? null;
+  const col = (label, key) => ({{ label, get: (r) => varStats(r.label)?.[key] }});
+  const meanOf = (key) => (r) => {{
+    const v = (VAR.runs[r.label]?.[key] || []).filter((x) => x != null);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  }};
+  const specs = [
+    {{
+      key: "noise:itcv",
+      title: "Infomap time: variation between runs (CV %)",
+      get: stat("itcv"),
+      scale: "log",
+      unit: "CV %",
+      columns: [{{ label: "Mean Infomap time (s)", get: meanOf("it") }}, col("Infomap time CV (%)", "itcv")],
+    }},
+    {{
+      key: "noise:rtcv",
+      title: "Total runtime: variation between runs (CV %)",
+      get: stat("rtcv"),
+      scale: "log",
+      unit: "CV %",
+      columns: [{{ label: "Mean total runtime (s)", get: meanOf("rt") }}, col("Total runtime CV (%)", "rtcv")],
+    }},
+    {{
+      key: "noise:ramcv",
+      title: "Peak RAM: variation between runs (CV %)",
+      get: stat("ramcv"),
+      scale: "symlog",
+      unit: "CV %",
+      columns: [{{ label: "Mean peak RAM (MB)", get: meanOf("ram") }}, col("Peak RAM CV (%)", "ramcv")],
+    }},
+    {{
+      key: "noise:warm",
+      title: "Warmup run ÷ mean of the measured runs (Infomap time)",
+      get: stat("warm_it"),
+      scale: "log",
+      unit: "×",
+      refLine: 1,
+      columns: [
+        {{ label: "Mean Infomap time (s)", get: meanOf("it") }},
+        col("Warmup ÷ mean, Infomap time", "warm_it"),
+        col("Warmup ÷ mean, total runtime", "warm_rt"),
+        col("Warmup ÷ mean, peak RAM", "warm_ram"),
+      ],
+    }},
+  ];
+  for (const spec of specs) buildSizeScatter(addBox(container, false), spec, rows);
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  note.innerHTML = `CV = standard deviation ÷ mean of the ${{VAR.expected}} measured runs. Infomap time is Infomap's own
+    report; total runtime also includes starting the process and reading the network. Peak RAM is the operating
+    system's figure, so identical values give a CV of exactly 0. Warmup above 1 = the first (unmeasured) run was slower.`;
+  container.appendChild(note);
+}}
+
 function addBox(container, wide) {{
   const box = document.createElement("div");
   box.className = wide ? "chart-box wide" : "chart-box";
@@ -2444,7 +3205,9 @@ function addBox(container, wide) {{
 }}
 
 function renderCharts() {{
-  const containers = ["charts", "compare-charts", "scaling-charts", "winmap-charts"].map((id) => document.getElementById(id));
+  const containers = ["charts", "compare-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts"]
+    .map((id) => document.getElementById(id))
+    .filter(Boolean);
   if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
 
   charts.forEach((c) => c.destroy());
@@ -2581,6 +3344,13 @@ function renderCharts() {{
   // Scaling with network size.
   buildScalingChart(addBox(scaling, false), "avg_runtime_s", "Runtime vs size", keep);
   buildScalingChart(addBox(scaling, false), "avg_peak_ram_mb", "Peak RAM vs size", keep);
+
+  // Run-to-run variability (only with --runs).
+  if (VAR.stats) {{
+    renderRunCharts(keep);
+    renderVarMap();
+    renderNoiseCharts(keep);
+  }}
 }}
 
 if (window.ChartZoom) Chart.register(window.ChartZoom);
@@ -2623,6 +3393,8 @@ def main() -> None:
     parser.add_argument("csv_path", nargs="?", type=Path, default=DEFAULT_CSV)
     parser.add_argument("out_path", nargs="?", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--features", type=Path, help="network_features.csv from compute_features.py")
+    parser.add_argument("--runs", type=Path, nargs="+",
+                        help="per-run CSV(s) from run_benchmarks_cluster.py --runs-output (run-to-run variability views)")
     args = parser.parse_args()
 
     if not args.csv_path.exists():
@@ -2636,9 +3408,19 @@ def main() -> None:
 
     rows = load_rows(args.csv_path)
     chart_data = build_chart_data(rows, features)
+    run_rows = []
+    for path in args.runs or []:
+        if not path.exists():
+            sys.exit(f"{path} does not exist")
+        run_rows += load_rows(path)
+    chart_data["variability"] = build_variability(run_rows, chart_data["datasets"])
     args.out_path.write_text(render_html(rows, chart_data, args.csv_path.name), encoding="utf-8")
     matched = len(chart_data["features"])
     extra = f", properties for {matched} of {len(chart_data['datasets'])} networks" if features is not None else ""
+    if args.runs:
+        var = chart_data["variability"]
+        extra += (f", run variability (Infomap {var['version']}) for {len(var['stats'])} networks"
+                  if var else ", no usable rows in the per-run CSV")
     print(f"Wrote {args.out_path} ({len(rows)} rows{extra})")
 
 
