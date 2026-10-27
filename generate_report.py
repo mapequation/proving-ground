@@ -97,6 +97,26 @@ SOURCE_COLORS = {
 FALLBACK_COLOR = ("#8a8984", "#8a8984")
 
 
+# Version colours of the dumbbell plot, by position in the sorted version list
+# (so a version keeps its colour when a newer one is added). Slots 1-3 of
+# references/palette.md -- blue, orange, aqua -- the only categorical subset
+# that validates all-pairs in both modes (validate_palette.js --pairs all:
+# CVD dE 9.2 light / 9.4 dark, normal vision 24.0 / 20.9), as overlapping
+# markers in one row need. No fourth hue passes beside them, so a fourth
+# version is drawn in ink (text colour). Versions also keep their marker shape.
+VERSION_COLORS = [
+    #  light      dark
+    ("#2a78d6", "#3987e5"),  # blue
+    ("#eb6834", "#d95926"),  # orange
+    ("#1baf7a", "#199e70"),  # aqua
+    ("#0b0b0b", "#ffffff"),  # ink
+]
+
+
+def version_css_vars(mode: int) -> str:
+    return "\n".join(f"    --ver-{k + 1}: {colors[mode]};" for k, colors in enumerate(VERSION_COLORS))
+
+
 def source_css_vars(mode: int) -> str:
     return "\n".join(
         f"    --src-{name}: {colors[mode]};" for name, colors in SOURCE_COLORS.items()
@@ -342,6 +362,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --win-b: {WIN_COLORS['b'][0]};
     --win-tie: {WIN_COLORS['tie'][0]};
 {source_css_vars(0)}
+{version_css_vars(0)}
   }}
   @media (prefers-color-scheme: dark) {{
     :root:where(:not([data-theme="light"])) .viz-root {{
@@ -356,6 +377,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
       --win-b: {WIN_COLORS['b'][1]};
       --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
+{version_css_vars(1)}
     }}
   }}
   :root[data-theme="dark"] .viz-root {{
@@ -370,6 +392,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --win-b: {WIN_COLORS['b'][1]};
     --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
+{version_css_vars(1)}
   }}
 
   body {{ margin: 0; background: var(--surface-1); }}
@@ -525,6 +548,16 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .section-head {{ display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
   .view-bar {{ display: flex; align-items: center; gap: 0.5rem; margin: 1.5rem 0 0; font-size: 0.95rem; font-weight: 600; }}
   .view-bar select {{ font-weight: 400; min-width: 16rem; }}
+  .db-th {{ display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; color: var(--text-secondary); white-space: nowrap; }}
+  .db-th input {{ width: 4.5rem; font: inherit; padding: 0.15rem 0.35rem; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; }}
+  .db-legend {{ display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin: 0.1rem 0 0.2rem; font-size: 0.9rem; color: var(--text-primary); }}
+  .db-legend-item {{ display: inline-flex; align-items: center; gap: 0.4rem; }}
+  .db-legend-note {{ color: var(--text-secondary); font-size: 0.82rem; }}
+  .db-legend-item .version-icon {{ width: 0.95rem; height: 0.95rem; fill: var(--c); }}
+  .db-axis {{ position: relative; height: 26px; }}
+  .db-axis canvas {{ display: block; }}
+  .db-scroll {{ max-height: 430px; overflow-y: auto; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }}
+  .db-inner {{ position: relative; }}
   #cmp-threshold {{ width: 5rem; font: inherit; padding: 0.2rem 0.4rem; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; }}
   .view[hidden] {{ display: none; }}
   [data-table][aria-pressed="true"] {{ background: var(--text-secondary); color: var(--surface-1); }}
@@ -794,6 +827,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         <select id="view-select" aria-label="Which charts to show">
           <option value="network">Per network</option>
           <option value="compare">Version comparison</option>
+          <option value="dumbbell">Version comparison (dumbbell)</option>
           <option value="winmap">Who wins where</option>
           <option value="scaling">Scaling with network size</option>{var_options}
           <option value="all">Show all</option>
@@ -813,6 +847,20 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           </label>
         </div>
         <div id="compare-charts" class="chart-grid"></div>
+      </section>
+
+      <section class="view" data-view="dumbbell">
+        <div class="section-head">
+          <h2 class="section-title">Version comparison (dumbbell) <span id="db-note" class="section-note"></span></h2>
+          <label class="section-control">Networks ordered
+            <select id="db-order">
+              <option value="desc">largest difference first</option>
+              <option value="asc">smallest difference first</option>
+              <option value="panel">as in the panel (Order by)</option>
+            </select>
+          </label>
+        </div>
+        <div id="dumbbell-charts" class="chart-grid"></div>
       </section>
 
       <section class="view" data-view="winmap">
@@ -1206,6 +1254,7 @@ function renderSortControls() {{
   ref.addEventListener("change", renderCharts);
   document.getElementById("scale-axis").addEventListener("change", renderCharts);
   document.getElementById("runs-order")?.addEventListener("change", renderCharts);
+  document.getElementById("db-order").addEventListener("change", renderCharts);
   document.getElementById("noise-axis")?.addEventListener("change", renderCharts);
   let thresholdPending = false;
   document.getElementById("cmp-threshold").addEventListener("input", () => {{
@@ -1360,7 +1409,8 @@ function exportPng(chart, title) {{
   // Axis titles replaced on the page by dropdowns are drawn for the export.
   const hidden = chart.$exportAxisTitles ? ["x", "y"] : [];
   hidden.forEach((a) => (chart.options.scales[a].title.display = true));
-  if (hidden.length) chart.update("none");
+  chart.$beforeExport?.();
+  if (hidden.length || chart.$beforeExport) chart.update("none");
   const ratio = chart.currentDevicePixelRatio || window.devicePixelRatio || 1;
   const pad = Math.round(40 * ratio);
   const out = document.createElement("canvas");
@@ -1375,7 +1425,8 @@ function exportPng(chart, title) {{
   ctx.fillText(title, Math.round(12 * ratio), pad / 2);
   ctx.drawImage(chart.canvas, 0, pad);
   hidden.forEach((a) => (chart.options.scales[a].title.display = false));
-  if (hidden.length) chart.update("none");
+  chart.$afterExport?.();
+  if (hidden.length || chart.$afterExport) chart.update("none");
   const link = document.createElement("a");
   link.download = `${{title.split(" (")[0].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_")}}.png`;
   link.href = out.toDataURL("image/png");
@@ -1638,6 +1689,7 @@ function chartFrame(box, title, logSwitch) {{
               <b>Drag</b><span>zoom into a rectangle</span>
               <b>Ctrl + scroll</b><span>zoom in / out</span>
               <b>Shift + drag</b><span>move the zoomed view</span>
+              <b>Two-finger swipe sideways</b><span>move the zoomed view left / right (trackpad)</span>
               <b>+ / &minus;</b><span>zoom in / out a step</span>
               <b>Reset</b><span>back to the full view</span>
             </span>
@@ -1745,6 +1797,27 @@ function attachInteractions(chart, box, title, labelAt, onLogSwitch) {{
     const label = labelAt(e);
     if (label) selectNetwork(label);
   }});
+  // Two-finger sideways swipe on a trackpad (or Shift + mouse wheel, which
+  // browsers turn into sideways scrolling): move the zoomed view left/right.
+  // Mostly-vertical scrolling is left to the page or the dumbbell panel, and
+  // Ctrl + wheel (also a trackpad pinch) stays with the zoom plugin.
+  let swipePending = false;
+  canvas.addEventListener(
+    "wheel",
+    (e) => {{
+      if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+      e.preventDefault();  // also stops the browser's swipe-back navigation
+      const dx = e.deltaMode === 1 ? e.deltaX * 16 : e.deltaX;  // lines -> pixels
+      chart.pan({{ x: -dx }}, undefined, "none");
+      if (swipePending) return;
+      swipePending = true;
+      requestAnimationFrame(() => {{
+        swipePending = false;
+        renderTable(chart);
+      }});
+    }},
+    {{ passive: false }},
+  );
   box.querySelector('[data-zoom="in"]').addEventListener("click", () => {{
     chart.zoom(1.5);
     renderTable(chart);
@@ -3197,6 +3270,498 @@ function renderNoiseCharts(keep) {{
   container.appendChild(note);
 }}
 
+// ------------------------------------------- version comparison (dumbbell)
+
+// Symlog switch of the codelength dumbbell (off by default: linear axis).
+const dbLog = {{ cl: false }};
+
+// Networks of one dumbbell chart: those where some version deviates from the
+// reference by more than the threshold (all with threshold 0), in the order
+// chosen in the section header, inside the panel's groups.
+// dev(v, i): deviation compared with the threshold; mag(v, i): sort size.
+function dumbbellRows(keep, others, dev, mag, threshold) {{
+  const order = document.getElementById("db-order").value;
+  const rows = [];
+  keep.forEach(([label, i], n) => {{
+    const devs = others.map((v) => dev(v, i)).filter((d) => d != null);
+    if (!devs.length) return;
+    if (threshold > 0 && !devs.some((d) => d > threshold)) return;
+    const mags = others.map((v) => mag(v, i)).filter((d) => d != null);
+    rows.push({{ label, i, n, m: Math.max(...mags), g: groupRank(label) }});
+  }});
+  if (order !== "panel") {{
+    const dir = order === "asc" ? 1 : -1;
+    rows.sort((a, b) => a.g - b.g || dir * (a.m - b.m) || a.n - b.n);
+  }}
+  return rows;
+}}
+
+// Colour of a version in the dumbbell plot: fixed by its position among all
+// versions, so filters and a newly added version never repaint the others.
+function versionColor(version) {{
+  const k = CHART_DATA.versions.indexOf(version);
+  return cssVar(`--ver-${{k + 1}}`) || cssVar("--text-primary");
+}}
+
+// One row per network (names on the y-axis), one marker per version (colour
+// and shape = version) on a numeric x-axis, and a segment joining a network's
+// versions. The rows scroll inside a panel of about 15 rows; the x-axis is
+// drawn above the panel, so it stays in view. spec:
+//   key, title, versions, ref     series (ref = the reference version)
+//   get(v, i)                     x value (difference or ratio to ref)
+//   center                        x of the reference (0 or 1), drawn as a line
+//   scale                         "symlog" | "linear" | "log"
+//   tick(v), tip(v, i, x)         axis tick and tooltip text
+//   logSwitch(on), logOn          optional log/symlog switch
+//   tableColumns                  extra table columns
+function buildDumbbell(box, spec, rows) {{
+  const {{ ink, primary, border, surface }} = palette();
+  const canvas = chartFrame(box, spec.title, spec.logSwitch ? spec.logOn : null);
+  const ROW = 28;
+
+  // Legend (HTML, outside the scrolling part), fixed axis, scrolling panel.
+  const wrap = canvas.parentElement;
+  wrap.className = "db-inner";
+  wrap.style.height = `${{rows.length * ROW + 8}}px`;
+  const legend = document.createElement("div");
+  legend.className = "db-legend";
+  legend.innerHTML = spec.versions
+    .map((v) => `<span class="db-legend-item" style="--c:${{versionColor(v)}}">${{versionIcon(v)}}Infomap ${{v}}${{v === spec.ref ? " (reference)" : ""}}</span>`)
+    .join("") + '<span class="db-legend-note">bar before a name = its source (colours as under Source)</span>';
+  const axisWrap = document.createElement("div");
+  axisWrap.className = "db-axis";
+  axisWrap.innerHTML = "<canvas></canvas>";
+  const scroller = document.createElement("div");
+  scroller.className = "db-scroll";
+  wrap.replaceWith(scroller);
+  scroller.appendChild(wrap);
+  scroller.before(legend, axisWrap);
+
+  const all = rows.flatMap((r) => spec.versions.map((v) => spec.get(v, r.i))).filter((x) => x != null && Number.isFinite(x));
+  const c = spec.scale === "symlog" ? symlogConstant(all.map((x) => x - spec.center)) : null;
+  const place = (x) => (c ? symlog(x, c) : x);
+  const placed = [...all.map(place), place(spec.center)];
+  let lo = Math.min(...placed);
+  let hi = Math.max(...placed);
+  if (spec.scale === "log") {{
+    lo /= 1.15;
+    hi *= 1.15;
+  }} else {{
+    const pad = (hi - lo) * 0.04 || 1;
+    lo -= pad;
+    hi += pad;
+  }}
+
+  // Markers: version colour, a surface ring so overlapping markers stay
+  // apart; hollow = some trials failed; faded outside a highlighted source.
+  const rowOf = (ctx) => (ctx.raw ? rows[ctx.raw.y] : null);
+  const datasets = spec.versions.map((version) => {{
+    const color = versionColor(version);
+    // Same drawn area for every shape (measured with Chart.js at equal radius:
+    // triangle 42 %, square and diamond 64 % of a circle).
+    const size = {{ triangle: 1.55, rect: 1.25, rectRot: 1.25 }}[versionStyle(version).point] || 1;
+    const faded = (r) => highlightedSource && sourceOf(r.label) !== highlightedSource;
+    const hollow = (r) => checked("mark-incomplete") && isIncomplete(statusOf(version, r.i));
+    return {{
+      label: version,
+      version,
+      data: rows
+        .map((r, n) => {{
+          const x = spec.get(version, r.i);
+          return x == null || !Number.isFinite(x) || (spec.scale === "log" && !(x > 0)) ? null : {{ x: place(x), y: n, value: x }};
+        }})
+        .filter(Boolean),
+      pointStyle: versionStyle(version).point,
+      showLine: false,
+      pointRadius: (ctx) => (rowOf(ctx)?.label === selectedNetwork ? 8.5 : 7) * size,
+      pointHoverRadius: 9 * size,
+      pointBackgroundColor: (ctx) => {{
+        const r = rowOf(ctx);
+        if (!r) return color;
+        if (hollow(r)) return surface;
+        return faded(r) ? withAlpha(color, 0.25) : color;
+      }},
+      pointBorderColor: (ctx) => {{
+        const r = rowOf(ctx);
+        if (!r) return surface;
+        if (r.label === selectedNetwork) return primary;
+        return hollow(r) ? color : surface;
+      }},
+      pointBorderWidth: (ctx) => (rowOf(ctx)?.label === selectedNetwork ? 2.5 : 2),
+      pointHoverBorderColor: primary,
+    }};
+  }});
+
+  // Behind the markers: alternate row shading, the selected row, group
+  // dividers, the reference line and each network's segment.
+  const underlay = {{
+    id: "dumbbellUnderlay",
+    beforeDatasetsDraw(chart) {{
+      const {{ ctx, chartArea: area, scales: {{ x, y }} }} = chart;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+      ctx.clip();
+      const band = (n, color) => {{
+        const top = y.getPixelForValue(n - 0.5);
+        ctx.fillStyle = color;
+        ctx.fillRect(area.left, top, area.right - area.left, y.getPixelForValue(n + 0.5) - top);
+      }};
+      rows.forEach((r, n) => n % 2 && band(n, withAlpha(border, 0.35)));
+      const sel = rows.findIndex((r) => r.label === selectedNetwork);
+      if (sel !== -1) band(sel, withAlpha(primary, 0.14));
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.font = "600 12px system-ui, sans-serif";
+      ctx.textBaseline = "top";
+      rows.forEach((r, n) => {{
+        const name = groupOf(r.label);
+        if (name === null || (n > 0 && groupOf(rows[n - 1].label) === name)) return;
+        const py = y.getPixelForValue(n - 0.5);
+        if (n > 0) {{
+          ctx.beginPath();
+          ctx.moveTo(area.left, py);
+          ctx.lineTo(area.right, py);
+          ctx.stroke();
+        }}
+        haloText(ctx, name, area.right - 6, py + 3, "right", ink);
+      }});
+      ctx.setLineDash([]);
+      const px = x.getPixelForValue(place(spec.center));
+      ctx.strokeStyle = primary;
+      ctx.beginPath();
+      ctx.moveTo(px, area.top);
+      ctx.lineTo(px, area.bottom);
+      ctx.stroke();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = withAlpha(ink, 0.55);
+      rows.forEach((r, n) => {{
+        const xs = chart.data.datasets
+          .filter((ds, k) => chart.isDatasetVisible(k))
+          .map((ds) => ds.data.find((p) => p.y === n)?.x)
+          .filter((v) => v != null);
+        if (xs.length < 2) return;
+        const py = y.getPixelForValue(n);
+        ctx.beginPath();
+        ctx.moveTo(x.getPixelForValue(Math.min(...xs)), py);
+        ctx.lineTo(x.getPixelForValue(Math.max(...xs)), py);
+        ctx.stroke();
+      }});
+      ctx.restore();
+    }},
+  }};
+
+  const xTicks =
+    spec.scale === "symlog"
+      ? symlogAxis(c)
+      : spec.scale === "log"
+        ? {{ type: "logarithmic", ticks: {{ color: ink, autoSkip: false, callback: spec.tick || logTick }} }}
+        : {{ type: "linear", ticks: {{ color: ink, callback: spec.tick || ((v) => `${{+(+v).toPrecision(3)}}`) }} }};
+  const short = (label) => (label.length > 44 ? label.slice(0, 43) + "…" : label);
+
+  // The fixed axis above the panel: the rows chart's own x ticks, drawn on a
+  // plain canvas at the same page positions after every draw (so zooming and
+  // resizing follow, and the axis lines up with the plot by construction).
+  const tickText = xTicks.ticks.callback || ((v) => `${{v}}`);
+  const drawAxis = {{
+    id: "fixedAxis",
+    afterDraw(chart) {{
+      const cv = axisWrap.querySelector("canvas");
+      const w = axisWrap.clientWidth;
+      const h = axisWrap.clientHeight;
+      if (!w || !chart.canvas.getBoundingClientRect().width) return;  // hidden section
+      const dpr = window.devicePixelRatio || 1;
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+      cv.style.width = `${{w}}px`;
+      cv.style.height = `${{h}}px`;
+      const g = cv.getContext("2d");
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, w, h);
+      const offset = chart.canvas.getBoundingClientRect().left - cv.getBoundingClientRect().left;
+      const {{ x }} = chart.scales;
+      const {{ left, right }} = chart.chartArea;
+      g.font = `12px ${{Chart.defaults.font.family}}`;
+      g.fillStyle = ink;
+      g.strokeStyle = border;
+      g.textAlign = "center";
+      g.textBaseline = "bottom";
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(offset + left, h - 0.5);
+      g.lineTo(offset + right, h - 0.5);
+      g.stroke();
+      let lastRight = -Infinity;  // labels that would overlap the previous one are left out
+      x.ticks.forEach((t, k) => {{
+        const px = x.getPixelForValue(t.value);
+        if (px < left - 1 || px > right + 1) return;
+        const label = tickText(t.value, k, x.ticks);
+        g.beginPath();
+        g.moveTo(offset + px, h - 6);
+        g.lineTo(offset + px, h);
+        g.stroke();
+        if (!label) return;
+        const half = g.measureText(label).width / 2;
+        if (offset + px - half < lastRight + 6) return;
+        g.fillText(label, offset + px, h - 8);
+        lastRight = offset + px + half;
+      }});
+    }},
+  }};
+
+  // A short bar in the source colour in front of each name (the names stay
+  // in text colour: yellow and aqua text would be unreadable on light).
+  const sourceBars = {{
+    id: "sourceBars",
+    afterDraw(chart) {{
+      const {{ ctx, chartArea: area, scales: {{ y }} }} = chart;
+      ctx.save();
+      rows.forEach((r, n) => {{
+        const source = sourceOf(r.label);
+        const faded = highlightedSource && source !== highlightedSource;
+        ctx.fillStyle = faded ? withAlpha(sourceColor(source), 0.25) : sourceColor(source);
+        ctx.fillRect(area.left - 11, y.getPixelForValue(n) - 8, 4, 16);
+      }});
+      ctx.restore();
+    }},
+  }};
+
+  const zoom = zoomOptions();
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{ datasets }},
+    plugins: [underlay, drawAxis, sourceBars],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      layout: {{ padding: {{ top: 4, bottom: 4 }} }},
+      // Every version of the network row nearest to the pointer.
+      interaction: {{ mode: "nearest", axis: "y", intersect: false }},
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          usePointStyle: true,
+          callbacks: {{
+            title: (items) => (items.length ? rows[items[0].raw.y].label : ""),
+            afterTitle: (items) => {{
+              if (!items.length) return "";
+              const info = CHART_DATA.info[rows[items[0].raw.y].label] || {{}};
+              return `${{info.nodes ?? "?"}} nodes · ${{info.edges ?? "?"}} edges`;
+            }},
+            label: (item) =>
+              `Infomap ${{item.dataset.version}}${{item.dataset.version === spec.ref ? " (ref)" : ""}}: ${{spec.tip(item.dataset.version, rows[item.raw.y].i, item.raw.value)}}`,
+            labelColor: (item) => ({{ borderColor: surface, backgroundColor: versionColor(item.dataset.version) }}),
+          }},
+        }},
+        // Zoom and pan along x only; the rows are scrolled.
+        zoom: {{ ...zoom, zoom: {{ ...zoom.zoom, mode: "x" }}, pan: {{ ...zoom.pan, mode: "x" }} }},
+      }},
+      scales: {{
+        // Grid lines only: the tick labels are on the fixed axis above.
+        x: {{ ...xTicks, min: lo, max: hi, grid: {{ color: border }}, border: {{ display: false }}, ticks: {{ ...xTicks.ticks, display: false }} }},
+        y: {{
+          type: "linear",
+          reverse: true,
+          min: -0.5,
+          max: rows.length - 0.5,
+          grid: {{ display: false }},
+          afterBuildTicks: (scale) => {{
+            const ticks = [];
+            for (let n = Math.ceil(scale.min); n <= Math.floor(scale.max); n++) ticks.push({{ value: n }});
+            scale.ticks = ticks;
+          }},
+          ticks: {{
+            autoSkip: false,
+            padding: 16,  // room for the source bar
+            font: (ctx) => ({{ size: 13, weight: rows[ctx.tick?.value]?.label === selectedNetwork ? "700" : "400" }}),
+            color: primary,
+            callback: (v) => (rows[v] ? short(rows[v].label) : ""),
+          }},
+        }},
+      }},
+    }},
+  }});
+  // PNG: the whole list, with the axis labels drawn on the rows chart itself.
+  chart.$beforeExport = () => (chart.options.scales.x.ticks.display = true);
+  chart.$afterExport = () => (chart.options.scales.x.ticks.display = false);
+
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "nearest", {{ axis: "y", intersect: false }}, false);
+    return hit.length ? rows[chart.data.datasets[hit[0].datasetIndex].data[hit[0].index].y].label : null;
+  }};
+  chart.$table = {{
+    key: spec.key,
+    title: spec.title,
+    columns: spec.tableColumns,
+    // Rows with a visible marker in the (zoomed) x-range.
+    rows: () => {{
+      const {{ x }} = chart.scales;
+      const shown = new Set();
+      chart.data.datasets.forEach((ds, k) => {{
+        if (!chart.isDatasetVisible(k)) return;
+        for (const p of ds.data) if (p.x >= x.min && p.x <= x.max) shown.add(p.y);
+      }});
+      return rows.filter((r, n) => shown.has(n)).map((r) => ({{ label: r.label, i: r.i }}));
+    }},
+  }};
+  attachInteractions(chart, box, spec.title, labelAt, spec.logSwitch ? (on) => spec.logSwitch(on) : null);
+}}
+
+// Thresholds of the dumbbell charts, each set in its chart's header: the
+// numbers in use and the text as typed (so "0.0" stays while typing "0.05").
+const dbThreshold = {{ cl: 0.5, rt: 0.4, ram: 0.5 }};
+const dbThresholdText = {{}};
+let dbFocus = null;  // {{ key, caret }} of the threshold box being typed in
+
+// Adds a chart's threshold box to its header. Typing redraws only the
+// dumbbell charts; focus and caret go back to the box afterwards.
+function addThresholdBox(box, key, before, after, label) {{
+  const control = document.createElement("label");
+  control.className = "db-th";
+  control.title = "Hide networks where every version is within this distance of the reference";
+  control.innerHTML = `${{before}}<input type="text" inputmode="decimal" data-th="${{key}}" aria-label="${{label}}" />${{after}}`;
+  const input = control.querySelector("input");
+  input.value = dbThresholdText[key] ?? String(dbThreshold[key]);
+  box.querySelector(".chart-head h2").after(control);
+  let pending = false;
+  input.addEventListener("input", () => {{
+    dbThresholdText[key] = input.value;
+    const v = parseFloat(input.value.replace(",", "."));
+    if (input.value.trim() !== "" && !(v >= 0)) return;  // not a number (yet)
+    dbThreshold[key] = input.value.trim() === "" ? 0 : v;
+    dbFocus = {{ key, caret: input.selectionStart }};
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {{
+      pending = false;
+      const container = document.getElementById("dumbbell-charts");
+      clearCharts(container);
+      renderDumbbells(orderedDatasets());
+    }});
+  }});
+}}
+
+// A chart box with only its header (title, threshold box) and a message,
+// for when no network passes the threshold.
+function emptyDumbbell(box, title, message) {{
+  chartFrame(box, title, null);
+  box.querySelectorAll(".zoom-group, [data-table], [data-export]").forEach((el) => el.remove());
+  box.querySelector(".canvas-wrap").outerHTML = `<p class="empty">${{message}}</p>`;
+}}
+
+// "Version comparison (dumbbell)": codelength difference, runtime ratio and
+// peak RAM ratio of every version against the reference, one row per network.
+function renderDumbbells(keep) {{
+  const container = document.getElementById("dumbbell-charts");
+  const ref = refVersion();
+  const others = CHART_DATA.versions.filter((v) => v !== ref);
+  document.getElementById("db-note").textContent =
+    `each version relative to Infomap ${{ref}} (change it under “Compare against”)`;
+  if (!others.length) {{
+    container.innerHTML = '<p class="empty">Only one Infomap version in the data — nothing to compare.</p>';
+    return;
+  }}
+  const versions = [ref, ...others];
+  const pct = (v, i) => {{
+    const a = value("avg_codelength", v, i);
+    const b = value("avg_codelength", ref, i);
+    return a != null && b > 0 ? (100 * (a - b)) / b : null;
+  }};
+  const ratio = (metric) => (v, i) => {{
+    const a = value(metric, v, i);
+    const b = value(metric, ref, i);
+    return a > 0 && b > 0 ? a / b : null;
+  }};
+  const shownOf = (rows) => `${{rows.length}} of ${{keep.length}} networks`;
+
+  // Codelength: % above/below the reference (linear by default; symlog
+  // spreads out the many small differences).
+  const thCl = dbThreshold.cl;
+  const absPct = (v, i) => (pct(v, i) == null ? null : Math.abs(pct(v, i)));
+  const clRows = dumbbellRows(keep, others, absPct, absPct, thCl);
+  const clBox = addBox(container, true);
+  const clTitle = `Codelength difference (% vs ${{ref}}) · ${{shownOf(clRows)}}`;
+  const buildCl = () => {{
+    if (!clRows.length) {{
+      emptyDumbbell(clBox, clTitle, `No network differs from Infomap ${{ref}} by more than ±${{thCl}}% in codelength.`);
+    }} else {{
+      buildDumbbell(clBox, {{
+        key: "db:cl",
+        title: clTitle,
+        versions,
+        ref,
+        get: pct,
+        center: 0,
+        scale: dbLog.cl ? "symlog" : "linear",
+        logOn: dbLog.cl,
+        logSwitch: (on) => {{
+          dbLog.cl = on;
+          buildCl();
+        }},
+        tip: (v, i, x) =>
+          `${{formatValue(value("avg_codelength", v, i))}} bits` +
+          (v === ref ? "" : ` (${{x > 0 ? "+" : x < 0 ? "−" : "±"}}${{Math.abs(x).toPrecision(3)}}%, ${{formatDiff(value("avg_codelength", v, i) - value("avg_codelength", ref, i))}} bits)`),
+        tableColumns: [
+          {{ label: `Avg codelength ${{ref}}`, get: (r) => value("avg_codelength", ref, r.i) }},
+          ...others.flatMap((v) => [
+            {{ label: `Avg codelength ${{v}}`, get: (r) => value("avg_codelength", v, r.i) }},
+            {{ label: `${{v}} vs ${{ref}} (%)`, get: (r) => pct(v, r.i) }},
+          ]),
+        ],
+      }}, clRows);
+    }}
+    addThresholdBox(clBox, "cl", "hide within ±", "%", "Codelength threshold in percent");
+  }};
+  buildCl();
+
+  // Runtime and peak RAM: ratio to the reference on a log axis.
+  for (const [metric, name, key, lower] of [["avg_runtime_s", "Runtime", "rt", "runtime"], ["avg_peak_ram_mb", "Peak RAM", "ram", "peak RAM"]]) {{
+    const unit = UNITS[metric];
+    const get = ratio(metric);
+    const th = dbThreshold[key];
+    const dev = (v, i) => (get(v, i) == null ? null : Math.abs(get(v, i) - 1));
+    const mag = (v, i) => (get(v, i) == null ? null : Math.abs(Math.log(get(v, i))));
+    const rows = dumbbellRows(keep, others, dev, mag, th);
+    const box = addBox(container, true);
+    const title = `${{name}} ratio (× ${{ref}}) · ${{shownOf(rows)}}`;
+    if (!rows.length) {{
+      emptyDumbbell(box, title, `No network's ${{lower}} differs from Infomap ${{ref}} by more than 1 ± ${{th}}×.`);
+    }} else {{
+      buildDumbbell(box, {{
+        key: `db:${{metric}}`,
+        title,
+        versions,
+        ref,
+        get,
+        center: 1,
+        scale: "log",
+        tick: (v) => (logTick(v) ? `${{logTick(v)}}×` : ""),
+        tip: (v, i, x) => `${{formatValue(value(metric, v, i))}} ${{unit}}${{v === ref ? "" : ` (${{formatRatio(x)}})`}}`,
+        tableColumns: [
+          {{ label: `${{name}} ${{ref}} (${{unit}})`, get: (r) => value(metric, ref, r.i) }},
+          ...others.flatMap((v) => [
+            {{ label: `${{name}} ${{v}} (${{unit}})`, get: (r) => value(metric, v, r.i) }},
+            {{ label: `${{name}} ratio ${{v}}/${{ref}}`, get: (r) => get(v, r.i) }},
+          ]),
+        ],
+      }}, rows);
+    }}
+    addThresholdBox(box, key, "hide within 1 ±", "×", `${{name}} ratio threshold`);
+  }}
+
+  // Back to the threshold box that was being typed in.
+  if (dbFocus) {{
+    const input = container.querySelector(`input[data-th="${{dbFocus.key}}"]`);
+    if (input) {{
+      input.focus({{ preventScroll: true }});
+      input.setSelectionRange(dbFocus.caret, dbFocus.caret);
+    }}
+    dbFocus = null;
+  }}
+}}
+
 function addBox(container, wide) {{
   const box = document.createElement("div");
   box.className = wide ? "chart-box wide" : "chart-box";
@@ -3205,7 +3770,7 @@ function addBox(container, wide) {{
 }}
 
 function renderCharts() {{
-  const containers = ["charts", "compare-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts"]
+  const containers = ["charts", "compare-charts", "dumbbell-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts"]
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
@@ -3220,7 +3785,7 @@ function renderCharts() {{
     containers[0].innerHTML = '<p class="empty">No networks match the current filters.</p>';
     return;
   }}
-  const [perNetwork, compare, scaling] = containers;
+  const [perNetwork, compare, scaling] = ["charts", "compare-charts", "scaling-charts"].map((id) => document.getElementById(id));
   const ref = refVersion();
   const others = CHART_DATA.versions.filter((v) => v !== ref);
   document.getElementById("compare-note").textContent =
@@ -3339,6 +3904,7 @@ function renderCharts() {{
     compare.innerHTML = '<p class="empty">Only one Infomap version in the data — nothing to compare.</p>';
   }}
 
+  renderDumbbells(keep);
   renderWinMap();
 
   // Scaling with network size.
