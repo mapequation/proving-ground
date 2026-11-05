@@ -9,6 +9,9 @@
 #   Full run (one job; resumable -- resubmit the same line if it hits the time limit):
 #     sbatch -J features submit_features.sh --output network_features.csv
 #
+#   Fill newer columns (dangling nodes) into an existing CSV, other values kept:
+#     sbatch -J feat-add -t 01:00:00 submit_features.sh --add-columns --output network_features.csv
+#
 # Only reads Networks/infomap_input (networks the benchmark already converted),
 # so it can run at the same time as the benchmark jobs.
 

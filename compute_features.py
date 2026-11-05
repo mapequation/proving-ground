@@ -17,6 +17,7 @@ skipped) and writes each row as soon as it is computed.
     python compute_features.py                       # all converted networks
     python compute_features.py --source snap --limit 5
     python compute_features.py --data-root Networks  # local test
+    python compute_features.py --add-columns         # fill newer columns into the existing CSV
 
 Needs python-igraph (pip install igraph) and numpy.
 """
@@ -71,6 +72,8 @@ FEATURE_COLUMNS = [
     "components",               # weakly connected components
     "largest_component_share",  # share of nodes in the largest (weak) component
     "largest_scc_share",        # directed only: share of nodes in the largest strong component
+    "dangling_share",           # share of nodes without outgoing links (0 for undirected)
+    "dangling_flow",            # share of the random walker's flow on those nodes (PageRank, 0.15 teleportation)
     "degree_assortativity",
     "transitivity",             # global clustering coefficient (undirected view)
     "avg_local_clustering",     # mean local clustering, 0 for nodes of degree < 2
@@ -128,6 +131,36 @@ def finite(value):
     if isinstance(value, float) and not np.isfinite(value):
         return ""
     return value
+
+
+# Teleportation probability of Infomap's random walker on directed networks.
+TELEPORTATION = 0.15
+# Columns that --add-columns can fill into an existing CSV (cheap to compute).
+ADDABLE_COLUMNS = ["dangling_share", "dangling_flow"]
+
+
+def dangling_measures(g: ig.Graph, directed: bool) -> dict:
+    """Dangling nodes: nodes without outgoing links (dead ends for a random walker).
+
+    dangling_share: their share of all nodes. dangling_flow: the share of the
+    walker's time spent on them, i.e. the PageRank mass on dangling nodes with
+    Infomap's directed flow model (follow a link with 0.85, jump to a uniformly
+    random node with 0.15; from a dangling node always jump). The walker then
+    jumps at random with probability 0.15 + 0.85 * dangling_flow per step.
+    A self-loop counts as an outgoing link. Undirected networks have none (every
+    node of the benchmarked network has a link, usable both ways): both 0.
+    """
+    n = g.vcount()
+    if not directed or n == 0:
+        return {"dangling_share": 0.0, "dangling_flow": 0.0}
+    dangling = np.asarray(g.outdegree()) == 0
+    if not dangling.any():
+        return {"dangling_share": 0.0, "dangling_flow": 0.0}
+    flow = np.asarray(g.pagerank(directed=True, damping=1 - TELEPORTATION))
+    return {
+        "dangling_share": float(dangling.mean()),
+        "dangling_flow": float(flow[dangling].sum() / flow.sum()),
+    }
 
 
 def path_measures(core: ig.Graph, rng: random.Random, deadline: float) -> tuple[int, float | None, int]:
@@ -204,6 +237,7 @@ def compute(source_name: str, dataset, net: Path, meta: dict, path_seconds: floa
         largest_scc_share=max(g.connected_components(mode="strong").sizes()) / n if directed and n else "",
         degree_assortativity=finite(g.assortativity_degree(directed=directed)),
     )
+    row.update(dangling_measures(g, directed))
 
     # Clustering, cores and paths on the simple undirected view.
     u = g.as_undirected(mode="collapse") if directed else g.copy()
@@ -232,9 +266,71 @@ def done_rows(output: Path) -> set[tuple[str, str]]:
     with open(output, newline="", encoding="utf-8") as f:
         reader = csv.DictReader(f)
         if reader.fieldnames != FEATURE_COLUMNS:
-            sys.exit(f"{output} has a different column layout; pass a new --output file name")
+            sys.exit(f"{output} has a different column layout; fill in new columns with --add-columns, "
+                     "or pass a new --output file name")
         # Rows that failed are computed again on the next run.
         return {(r["source"], r["dataset"]) for r in reader if not r["errors"]}
+
+
+def add_columns(output: Path, data_root: Path, source_names: list[str], recompute: bool) -> None:
+    """Fill ADDABLE_COLUMNS into an existing features CSV, keeping all other values.
+
+    Only rows where a new column is empty are computed (all rows with
+    *recompute*); rows of other sources and failed rows are kept unchanged.
+    The table is written to a temporary file and replaces *output* only at the
+    end, so an interrupted job leaves the old CSV as it was (rerun to finish).
+    """
+    if not output.exists():
+        sys.exit(f"{output} does not exist")
+    with open(output, newline="", encoding="utf-8") as f:
+        reader = csv.DictReader(f)
+        old_columns = reader.fieldnames or []
+        rows = list(reader)
+    unknown = [c for c in old_columns if c not in FEATURE_COLUMNS]
+    if unknown:
+        sys.exit(f"{output} has columns this script does not know: {unknown}")
+    missing = [c for c in FEATURE_COLUMNS if c not in old_columns and c not in ADDABLE_COLUMNS]
+    if missing:
+        sys.exit(f"{output} lacks columns that --add-columns cannot fill: {missing}")
+
+    todo = {
+        (r["source"], r["dataset"]): r for r in rows
+        if not r.get("errors") and r["source"] in source_names
+        and (recompute or any(r.get(c, "") == "" for c in ADDABLE_COLUMNS))
+    }
+    print(f"{len(rows)} rows in {output}; filling {', '.join(ADDABLE_COLUMNS)} for {len(todo)} of them")
+    done, seconds = 0, []
+    for source_name, dataset, net, meta in converted_networks(data_root, source_names):
+        row = todo.pop((source_name, dataset.name), None)
+        if row is None:
+            continue
+        started = time.perf_counter()
+        print(f"[{source_name}/{dataset.name}] {meta['nodes']} nodes, {meta['edges']} edges ...", end=" ")
+        try:
+            g = load_graph(net, meta["nodes"], bool(meta["directed"]))
+            if (g.vcount(), g.ecount()) != (int(row["nodes"]), int(row["edges"])):
+                raise ValueError(f"network has {g.vcount()} nodes / {g.ecount()} edges, "
+                                 f"the CSV row {row['nodes']} / {row['edges']}")
+            row.update(dangling_measures(g, bool(meta["directed"])))
+            seconds.append(time.perf_counter() - started)
+            done += 1
+            print(f"{seconds[-1]:.2f} s")
+        except Exception as exc:
+            # Left empty; the rest of the row is not touched.
+            print(f"failed: {exc!r}")
+
+    tmp = output.with_name(output.name + ".tmp")
+    with open(tmp, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=FEATURE_COLUMNS, restval="")
+        w.writeheader()
+        w.writerows(rows)
+    os.replace(tmp, output)
+    total = f" in {sum(seconds):.0f} s" if seconds else ""
+    print(f"\n{done} networks filled{total}. Results in {output}")
+    if todo:
+        names = [f"{s}/{d}" for s, d in todo]
+        print(f"{len(todo)} rows not filled (network file not found): "
+              + ", ".join(names[:10]) + (" ..." if len(names) > 10 else ""))
 
 
 def resolve_data_root(arg: Path | None) -> Path:
@@ -258,11 +354,19 @@ def main() -> None:
                         help="time budget per network for the sampled path measures")
     parser.add_argument("--limit", type=int, default=None, help="at most this many new networks (for testing)")
     parser.add_argument("--no-resume", action="store_true", help="overwrite --output instead of skipping finished networks")
+    parser.add_argument("--add-columns", action="store_true",
+                        help=f"only fill the newer columns ({', '.join(ADDABLE_COLUMNS)}) into the existing --output, "
+                             "keeping every other value")
+    parser.add_argument("--recompute", action="store_true",
+                        help="with --add-columns: recompute those columns also where they already have values")
     args = parser.parse_args()
 
     data_root = resolve_data_root(args.data_root)
     source_names = args.source or list(SOURCES)
     print(f"Networks from: {data_root / 'infomap_input'}")
+    if args.add_columns:
+        add_columns(args.output, data_root, source_names, args.recompute)
+        return
     if args.no_resume and args.output.exists():
         args.output.unlink()
     done = done_rows(args.output)
