@@ -54,12 +54,180 @@ FEATURE_LABELS = {
     "components": "Components",
     "largest_component_share": "Largest component share",
     "largest_scc_share": "Largest strong component share",
+    "dangling_share": "Dangling node share",
+    "dangling_flow": "Flow on dangling nodes",
     "degree_assortativity": "Degree assortativity",
     "transitivity": "Transitivity (global clustering)",
     "avg_local_clustering": "Average local clustering",
     "max_kcore": "Largest k-core",
     "diameter_lower_bound": "Diameter (lower bound)",
     "avg_path_length_sampled": "Average path length (sampled)",
+}
+# "?" explanations for the network properties on the map axes and size
+# switches: title, optional formula, notes. Checked against
+# run_benchmarks_cluster.py (nodes, edges, density) and compute_features.py.
+AS_BENCHMARKED = "Computed on the network as benchmarked: unweighted, repeated links merged, only nodes with at least one link."
+SIMPLE_VIEW = "Uses the simplified undirected view: link directions dropped, repeated links and self-loops removed."
+PROP_HELP = {
+    "nodes": {
+        "title": "Nodes",
+        "lines": [
+            "Number of nodes n that have at least one link, after conversion to Infomap's link list (ids renumbered 0…n−1).",
+            "Isolated nodes of the original data are not included.",
+        ],
+    },
+    "edges": {
+        "title": "Edges",
+        "lines": [
+            "Number of links m in the benchmarked network.",
+            "Weights are ignored; repeated links are merged into one (and u–v / v–u merged when undirected). Self-loops count as links.",
+        ],
+    },
+    "density": {
+        "title": "Density",
+        "formula": "Undirected: D = 2m / (n(n−1))\nDirected:   D = m / (n(n−1))",
+        "lines": [
+            "Share of all possible links between distinct nodes that exist (0 = none, 1 = all).",
+            "Note: m includes self-loops, while n(n−1) only counts pairs of different nodes, so networks with many self-loops "
+            "(up to ~10% of links, e.g. ecoli_transcription) get a slightly higher density. Kept as is; worth keeping in mind.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "avg_degree": {
+        "title": "Average degree",
+        "formula": "⟨k⟩ = (1/n) Σᵢ kᵢ = 2m / n",
+        "lines": [
+            "Mean number of links per node.",
+            "Directed networks: kᵢ = in-degree + out-degree (some papers use the out-degree instead, m/n). A self-loop adds 2 to its node's degree.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "max_degree": {
+        "title": "Maximum degree",
+        "formula": "max over i of kᵢ",
+        "lines": [
+            "Degree of the best-connected node; in + out for directed networks, a self-loop counts 2.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "degree_heterogeneity": {
+        "title": "Degree heterogeneity",
+        "formula": "H = ⟨k²⟩ / ⟨k⟩²,   ⟨k²⟩ = (1/n) Σᵢ kᵢ²",
+        "lines": [
+            "1 when all nodes have the same degree; large when a few hubs hold many of the links.",
+            "Uses the total degree (in + out for directed networks).",
+            AS_BENCHMARKED,
+        ],
+    },
+    "self_loops": {
+        "title": "Self-loops",
+        "lines": ["Number of links from a node to itself (u → u).", AS_BENCHMARKED],
+    },
+    "reciprocity": {
+        "title": "Reciprocity",
+        "formula": "r = (links u→v whose reverse v→u also exists) / (all links)",
+        "lines": [
+            "Directed networks only. Self-loops are ignored. 1 = every link is mutual, 0 = none is.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "components": {
+        "title": "Components",
+        "lines": [
+            "Number of weakly connected components: groups of nodes that are connected when link directions are ignored.",
+            "1 = the whole network is one connected piece.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "largest_component_share": {
+        "title": "Largest component share",
+        "formula": "(nodes in the largest weakly connected component) / n",
+        "lines": ["Link directions are ignored. 1 = the network is connected.", AS_BENCHMARKED],
+    },
+    "largest_scc_share": {
+        "title": "Largest strong component share",
+        "formula": "(nodes in the largest strongly connected component) / n",
+        "lines": [
+            "Directed networks only. In a strongly connected component every node can reach every other one along the link directions.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "dangling_share": {
+        "title": "Dangling node share",
+        "formula": "(nodes with out-degree 0) / n",
+        "lines": [
+            "Dangling nodes are dead ends: other nodes link to them, but they link to nothing. "
+            "Example: A→B, A→C, B→C, D→C, D→E has 2 of 5 nodes dangling (C, E), so 0.4.",
+            "A random walker reaching one has nowhere to go, so Infomap makes it jump to a random node.",
+            "Directed networks; 0 for undirected ones (every node has a link, usable both ways). A self-loop counts as an outgoing link.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "dangling_flow": {
+        "title": "Flow on dangling nodes",
+        "formula": "F = Σ over dangling i of pᵢ\npᵢ: PageRank with teleportation 0.15 (Infomap's directed default)",
+        "lines": [
+            "Share of the random walker's time spent on dangling nodes. Unlike the dangling node share, it weights them "
+            "by how often they are visited: many rarely visited dead ends give a small F.",
+            "Walker: follows a random outgoing link with probability 0.85, jumps to a uniformly random node with 0.15, "
+            "and always jumps from a dangling node. Per step it jumps at random with probability 0.15 + 0.85 × F; "
+            "a high F means much of the flow is random jumps rather than link structure.",
+            "Directed networks; 0 for undirected ones. " + AS_BENCHMARKED,
+        ],
+    },
+    "degree_assortativity": {
+        "title": "Degree assortativity",
+        "formula": "r = Pearson correlation of the degrees at the two ends of each link",
+        "lines": [
+            "Positive: hubs link to hubs. Negative: hubs link to low-degree nodes. Around 0: no pattern (Newman 2002).",
+            "Directed networks: out-degree of the source vs in-degree of the target.",
+            "Note: computed on the full network including self-loops, unlike the clustering, k-core and path measures, which use the simplified graph.",
+        ],
+    },
+    "transitivity": {
+        "title": "Transitivity (global clustering)",
+        "formula": "T = 3 × triangles / connected triples",
+        "lines": [
+            "How likely two neighbours of a node are also linked, counted over the whole network at once.",
+            SIMPLE_VIEW,
+        ],
+    },
+    "avg_local_clustering": {
+        "title": "Average local clustering",
+        "formula": "C = (1/n) Σᵢ Cᵢ,   Cᵢ = (links among i's neighbours) / (kᵢ(kᵢ−1)/2)",
+        "lines": [
+            "Cᵢ: share of the possible links among node i's neighbours that exist.",
+            "Nodes with fewer than 2 neighbours (Cᵢ = 0/0) are counted as 0, as networkx does; this lowers the average "
+            "in networks with many degree-1 nodes (the alternative is to leave them out).",
+            SIMPLE_VIEW,
+        ],
+    },
+    "max_kcore": {
+        "title": "Largest k-core",
+        "lines": [
+            "Largest k for which a subgraph exists where every node has at least k neighbours "
+            "(found by repeatedly removing nodes with fewer than k links).",
+            SIMPLE_VIEW,
+        ],
+    },
+    "diameter_lower_bound": {
+        "title": "Diameter (lower bound)",
+        "lines": [
+            "Longest shortest path found by a double sweep: BFS from a start node, then BFS again from the farthest node reached. "
+            "Done from the highest-degree node and 4 random nodes; the largest distance is kept.",
+            "A lower bound of the true diameter (often exact). In the largest component. " + SIMPLE_VIEW,
+        ],
+    },
+    "avg_path_length_sampled": {
+        "title": "Average path length (sampled)",
+        "formula": "ℓ ≈ mean over sampled start nodes s of  (1/(n_c−1)) Σ_v d(s, v)",
+        "lines": [
+            "Mean shortest-path distance (in links) from up to 100 random start nodes to all other nodes of the largest component (n_c nodes).",
+            "Limited to 5 minutes per network: paris_transportation (11), openstreetmap (15), edit_wikibooks (23) and "
+            "edit_wiktionary (32 start nodes) used fewer samples.",
+            SIMPLE_VIEW,
+        ],
+    },
 }
 # Feature columns that are keys, duplicates of benchmark columns or bookkeeping.
 FEATURE_SKIP = {"source", "dataset", "domain", "domain_all", "directed", "nodes", "edges", "density",
@@ -296,14 +464,62 @@ def build_variability(run_rows: list[dict], labels: list[str]) -> dict:
     }
 
 
+def add_partition_similarity(var: dict, ami_rows: list[dict], ami_run_rows: list[dict]) -> int:
+    """Partition similarity from partition_similarity.py into the variability
+    data: per-network AMI statistics into var["stats"], each run's AMI to the
+    network's best run into var["runs"][label]["ami"] (in run order). Only
+    rows of the variability version count. Returns the networks matched."""
+    if not var:
+        return 0
+    version = var["version"]
+    matched = 0
+    for r in ami_rows:
+        label = f"{r['source']}/{r['dataset']}"
+        st = var["stats"].get(label)
+        if r["version"] != version or st is None:
+            continue
+        st.update(
+            ami_mean=to_number(r["ami_mean"]),
+            ami_min=to_number(r["ami_min"]),
+            ami_median=to_number(r["ami_median"]),
+            ami_to_best=to_number(r["ami_to_best_mean"]),
+            ami_to_best_min=to_number(r["ami_to_best_min"]),
+            partitions=to_number(r["distinct_partitions"]),
+        )
+        matched += 1
+    per_run: dict[str, list] = {}
+    for r in ami_run_rows:
+        label = f"{r['source']}/{r['dataset']}"
+        if r["version"] == version and label in var["runs"]:
+            per_run.setdefault(label, []).append((int(r["run"]), to_number(r["ami_to_best"]), to_number(r["codelength"])))
+    mismatched = []
+    for label, items in per_run.items():
+        items.sort()
+        cl = var["runs"][label]["cl"]
+        # The partition files and the per-run CSV come from the same runs; the
+        # codelengths (6 significant digits in both) must line up run by run.
+        if len(items) != len(cl) or any(c is None or abs(c - x) > 1e-5 * max(1.0, abs(x)) for (_, _, c), x in zip(items, cl)):
+            mismatched.append(label)
+            continue
+        var["runs"][label]["ami"] = [a for _, a, _ in items]
+    if mismatched:
+        print(f"Warning: per-run AMI left out for {len(mismatched)} networks whose runs do not match: "
+              + ", ".join(mismatched[:5]) + (" ..." if len(mismatched) > 5 else ""), file=sys.stderr)
+    var["hasAmi"] = matched > 0
+    return matched
+
+
 def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
-    data_json = json.dumps(chart_data)
+    data_json = json.dumps({**chart_data, "propHelp": PROP_HELP})
 
     # Run-to-run variability views, only with --runs.
     var = chart_data.get("variability") or {}
     var_options = var_sections = ""
     if var:
+        ami_order_options = """
+              <option value="ami-asc">least similar partitions first (mean AMI)</option>
+              <option value="ami-desc">most similar partitions first (mean AMI)</option>""" if var.get("hasAmi") else ""
         var_options = """
           <option value="runs">Run-to-run variability</option>
           <option value="runmap">What makes runs vary</option>
@@ -316,9 +532,18 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <label class="section-control">Networks ordered
             <select id="runs-order">
               <option value="desc">largest codelength spread first</option>
-              <option value="asc">smallest codelength spread first</option>
+              <option value="asc">smallest codelength spread first</option>{ami_order_options}
               <option value="panel">as in the panel (Order by)</option>
             </select>
+          </label>
+          <label class="section-control" title="Runs (of {var['expected']}) that reached the network's best codelength">Hit rate
+            <select id="runs-hit-mode" aria-label="Hit rate filter">
+              <option value="any">any</option>
+              <option value="min">at least</option>
+              <option value="max">at most</option>
+              <option value="eq">exactly</option>
+            </select>
+            <input id="runs-hit" class="num-box" type="text" inputmode="numeric" value="1" disabled aria-label="Runs reaching the best" />/{var['expected']}
           </label>
           <label class="section-control"><input id="runs-median" type="checkbox" /> Show medians</label>
         </div>
@@ -338,6 +563,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <label class="section-control">Size axis
             <select id="noise-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
           </label>
+          <button type="button" class="prop-help" data-for="noise-axis">?</button>
         </div>
         <div id="noise-charts" class="chart-grid"></div>
       </section>"""
@@ -555,6 +781,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .section-head {{ display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; }}
   .view-bar {{ display: flex; align-items: center; gap: 0.5rem; margin: 1.5rem 0 0; font-size: 0.95rem; font-weight: 600; }}
   .view-bar select {{ font-weight: 400; min-width: 16rem; }}
+  .num-box {{ width: 2.6rem; font: inherit; padding: 0.15rem 0.35rem; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; }}
+  .num-box:disabled {{ opacity: 0.5; }}
   .db-th {{ display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.85rem; color: var(--text-secondary); white-space: nowrap; }}
   .db-th input {{ width: 4.5rem; font: inherit; padding: 0.15rem 0.35rem; color: var(--text-primary); background: var(--surface-1); border: 1px solid var(--border); border-radius: 6px; }}
   .db-legend {{ display: flex; flex-wrap: wrap; gap: 0.4rem 1.2rem; margin: 0.1rem 0 0.2rem; font-size: 0.9rem; color: var(--text-primary); }}
@@ -613,6 +841,67 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     gap: 0.35rem;
     font-size: 0.8rem;
   }}
+  .prop-help {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 1.1rem;
+    height: 1.1rem;
+    padding: 0;
+    border: 1px solid var(--text-secondary);
+    border-radius: 50%;
+    background: var(--surface-1);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: help;
+  }}
+  .prop-help:hover, .prop-help:focus-visible, .prop-help.pinned {{ color: var(--text-primary); border-color: var(--text-primary); }}
+  .prop-help[hidden] {{ display: none; }}
+  .prop-tip {{
+    position: fixed;
+    z-index: 1000;
+    max-width: min(24rem, calc(100vw - 16px));
+    padding: 0.6rem 0.75rem;
+    background: var(--surface-1);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+    font-size: 0.8rem;
+    line-height: 1.45;
+    pointer-events: none;
+  }}
+  .prop-tip[hidden] {{ display: none; }}
+  .prop-tip b {{ display: block; margin-bottom: 0.3rem; }}
+  .prop-tip p {{ margin: 0.3rem 0 0; color: var(--text-secondary); }}
+  .prop-tip pre {{
+    margin: 0.2rem 0 0.35rem;
+    padding: 0.3rem 0.45rem;
+    background: var(--surface-2);
+    border-radius: 4px;
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 0.78rem;
+    white-space: pre-wrap;
+  }}
+  .carry-note {{
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.3rem 0.7rem;
+    margin: 0 0 0.7rem;
+    padding: 0.4rem 0.7rem;
+    border-left: 3px solid var(--link);
+    background: var(--surface-2);
+    border-radius: 4px;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+  }}
+  .carry-note b {{ color: var(--text-primary); }}
+  .carry-note button {{ font-size: 0.8rem; padding: 0.1rem 0.6rem; }}
   .axis-ctl-y {{ margin-bottom: 0.25rem; }}
   .axis-ctl-x {{ justify-content: center; margin-top: 0.15rem; }}
   .axis-select {{
@@ -891,6 +1180,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <label class="section-control">Size axis
             <select id="scale-axis"><option value="edges">Edges</option><option value="nodes">Nodes</option></select>
           </label>
+          <button type="button" class="prop-help" data-for="scale-axis">?</button>
         </div>
         <div id="scaling-charts" class="chart-grid"></div>
       </section>
@@ -936,6 +1226,16 @@ const VAR_QUANTITIES = [
   ["warm_it", "Warmup ÷ mean run, Infomap time", (s) => s.warm_it],
   ["warm_ram", "Warmup ÷ mean run, peak RAM", (s) => s.warm_ram],
 ];
+// Partition similarity (AMI between the runs' top-level partitions), only
+// with --ami.
+if (VAR.hasAmi) {{
+  VAR_QUANTITIES.push(
+    ["ami_mean", "Partition similarity between runs (mean pairwise AMI)", (s) => s.ami_mean],
+    ["ami_min", "Partition similarity, least similar pair of runs (min AMI)", (s) => s.ami_min],
+    ["ami_to_best", "Partition similarity to the best run (mean AMI)", (s) => s.ami_to_best],
+    ["partitions", "Different partitions among the runs", (s) => s.partitions],
+  );
+}}
 
 function varStats(label) {{
   return (VAR.stats || {{}})[label] || null;
@@ -1271,6 +1571,22 @@ function renderSortControls() {{
   document.getElementById("scale-axis").addEventListener("change", renderCharts);
   document.getElementById("runs-order")?.addEventListener("change", renderCharts);
   document.getElementById("runs-median")?.addEventListener("change", () => charts.forEach((c) => c.update("none")));
+  const hitMode = document.getElementById("runs-hit-mode");
+  if (hitMode) {{
+    hitMode.addEventListener("change", () => {{
+      document.getElementById("runs-hit").disabled = hitMode.value === "any";
+      renderCharts();
+    }});
+    let hitPending = false;
+    document.getElementById("runs-hit").addEventListener("input", () => {{
+      if (hitPending) return;
+      hitPending = true;
+      requestAnimationFrame(() => {{
+        hitPending = false;
+        renderCharts();
+      }});
+    }});
+  }}
   document.getElementById("db-order").addEventListener("change", renderCharts);
   document.getElementById("noise-axis")?.addEventListener("change", renderCharts);
   document.getElementById("cmp-order").addEventListener("change", renderCharts);
@@ -1736,19 +2052,23 @@ function pointStyling(info) {{
     const source = sourceOf(p.label || "");
     return {{ ...p, source, selected: p.label === selectedNetwork, incomplete: checked("mark-incomplete") && p.incomplete }};
   }};
+  // p.dim (optional): faded too, e.g. outside a map's carried-over selection.
   return {{
-    pointRadius: (ctx) => (state(ctx).selected ? 7 : 4),
+    pointRadius: (ctx) => {{
+      const p = state(ctx);
+      return p.selected ? 7 : p.dim ? 3 : 4;
+    }},
     pointHoverRadius: 7,
     pointBackgroundColor: (ctx) => {{
       const p = state(ctx);
       if (p.incomplete) return surface;  // hollow marker = some trials failed
       const color = sourceColor(p.source);
-      return faded(p.source) ? withAlpha(color, 0.25) : color;
+      return p.dim ? withAlpha(color, 0.15) : faded(p.source) ? withAlpha(color, 0.25) : color;
     }},
     pointBorderColor: (ctx) => {{
       const p = state(ctx);
       if (p.selected) return primary;
-      if (p.incomplete) return faded(p.source) ? withAlpha(sourceColor(p.source), 0.25) : sourceColor(p.source);
+      if (p.incomplete) return faded(p.source) || p.dim ? withAlpha(sourceColor(p.source), 0.25) : sourceColor(p.source);
       return surface;
     }},
     pointBorderWidth: (ctx) => {{
@@ -2320,6 +2640,130 @@ function buildScalingChart(box, metric, title, keep) {{
   attachInteractions(chart, box, title, labelAt, null);
 }}
 
+// ---------------------------------------------------------- property help
+
+// "?" next to a property selector: hover, focus or tap shows how the selected
+// network property is computed (CHART_DATA.propHelp). Hidden for quantities
+// that are not network properties.
+function propHelpKey(axisKey) {{
+  const m = /^(?:net|feat):(.+)$/.exec(axisKey || "");
+  const key = m ? m[1] : axisKey;
+  return key && (CHART_DATA.propHelp || {{}})[key] ? key : null;
+}}
+
+function setPropHelp(button, key) {{
+  const help = key && CHART_DATA.propHelp[key];
+  button.hidden = !help;
+  button.dataset.help = help ? key : "";
+  if (help) button.setAttribute("aria-label", `How ${{help.title}} is computed`);
+}}
+
+function propHelpButton(key) {{
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "prop-help";
+  button.textContent = "?";
+  setPropHelp(button, key);
+  return button;
+}}
+
+const propTip = (() => {{
+  const tip = document.createElement("div");
+  tip.className = "prop-tip";
+  tip.setAttribute("role", "tooltip");
+  tip.hidden = true;
+  (document.querySelector(".viz-root") || document.body).appendChild(tip);
+  let pinned = null;
+
+  function show(button) {{
+    const help = CHART_DATA.propHelp[button.dataset.help];
+    if (!help) return;
+    tip.replaceChildren();
+    const title = document.createElement("b");
+    title.textContent = help.title;
+    tip.appendChild(title);
+    if (help.formula) {{
+      const pre = document.createElement("pre");
+      pre.textContent = help.formula;
+      tip.appendChild(pre);
+    }}
+    for (const line of help.lines || []) {{
+      const p = document.createElement("p");
+      p.textContent = line;
+      tip.appendChild(p);
+    }}
+    tip.hidden = false;
+    // Below the "?", kept inside the window; above it when there is no room.
+    const r = button.getBoundingClientRect();
+    const w = tip.offsetWidth;
+    const h = tip.offsetHeight;
+    const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+    const below = r.bottom + 6;
+    const top = below + h > window.innerHeight - 8 && r.top - h - 6 > 8 ? r.top - h - 6 : below;
+    tip.style.left = `${{left}}px`;
+    tip.style.top = `${{top}}px`;
+  }}
+
+  function hide() {{
+    tip.hidden = true;
+  }}
+
+  function unpin() {{
+    pinned?.classList.remove("pinned");
+    pinned = null;
+    hide();
+  }}
+
+  const helpOf = (e) => e.target.closest?.(".prop-help");
+  document.addEventListener("mouseover", (e) => {{
+    const b = helpOf(e);
+    if (b && !pinned) show(b);
+  }});
+  document.addEventListener("mouseout", (e) => {{
+    const b = helpOf(e);
+    if (b && !pinned && !b.contains(e.relatedTarget)) hide();
+  }});
+  document.addEventListener("focusin", (e) => {{
+    const b = helpOf(e);
+    if (b && !pinned) show(b);
+  }});
+  document.addEventListener("focusout", (e) => {{
+    if (helpOf(e) && !pinned) hide();
+  }});
+  // Tap / click pins the explanation open (touch screens have no hover);
+  // clicking it again, elsewhere, Esc or scrolling closes it.
+  document.addEventListener("click", (e) => {{
+    const b = helpOf(e);
+    if (!b) {{
+      if (pinned) unpin();
+      return;
+    }}
+    e.preventDefault();
+    if (pinned === b) {{
+      unpin();
+      return;
+    }}
+    pinned?.classList.remove("pinned");
+    pinned = b;
+    b.classList.add("pinned");
+    show(b);
+  }});
+  document.addEventListener("keydown", (e) => {{
+    if (e.key === "Escape" && !tip.hidden) unpin();
+  }});
+  window.addEventListener("scroll", unpin, {{ passive: true, capture: true }});
+  return {{ hide: unpin }};
+}})();
+
+// The size switches (Scaling, Runtime and memory noise): static "?" buttons.
+for (const button of document.querySelectorAll(".prop-help[data-for]")) {{
+  const select = document.getElementById(button.dataset.for);
+  if (!select) continue;
+  const update = () => setPropHelp(button, propHelpKey(select.value));
+  update();
+  select.addEventListener("change", update);
+}}
+
 // ---------------------------------------------------------- who wins where
 
 // 2D map: each network placed by two chosen properties and coloured by which
@@ -2581,6 +3025,65 @@ function mapAxis(a) {{
   }};
 }}
 
+// Carry-over between axis choices on a map: when an axis (or its scale)
+// changes while the map is zoomed in, the networks that were in view stay
+// highlighted on the new map and the rest fade (state.carry, a Set of
+// labels). Zooming in again and changing an axis narrows the set further.
+// Esc or "Clear" ends it.
+function carryFromZoom(state, chart) {{
+  const grid = chart.canvas.closest(".chart-grid");
+  const zoomed = charts.filter((c) => grid?.contains(c.canvas) && c.isZoomedOrPanned?.());
+  if (!zoomed.length) return;
+  const inView = new Set();
+  for (const c of zoomed) {{
+    const {{ x, y }} = c.scales;
+    for (const p of c.data.datasets[0].data) {{
+      if (p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max) inView.add(p.label);
+    }}
+  }}
+  if (!inView.size) return;
+  const narrowed = state.carry ? new Set([...inView].filter((l) => state.carry.has(l))) : inView;
+  state.carry = narrowed.size ? narrowed : inView;
+}}
+
+function carried(state, label) {{
+  return !state.carry || state.carry.has(label);
+}}
+
+// Highlighted networks drawn last, on top of the faded ones.
+function carriedLast(state, points) {{
+  if (state.carry) points.sort((p, q) => carried(state, p.label) - carried(state, q.label));
+}}
+
+// Line above a map while a carry-over is active.
+function carryNote(container, state, points, rerender) {{
+  if (!state.carry) return;
+  const shown = points.filter((p) => state.carry.has(p.label)).length;
+  const note = document.createElement("div");
+  note.className = "carry-note";
+  note.innerHTML = `<span><b>${{state.carry.size}}</b> network${{state.carry.size === 1 ? "" : "s"}} from the zoomed view highlighted${{
+    shown < state.carry.size ? ` (${{shown}} on this map; the others have no value here or are filtered out)` : ""
+  }}</span><button type="button">Clear</button><span>or press Esc</span>`;
+  note.querySelector("button").addEventListener("click", () => {{
+    state.carry = null;
+    rerender();
+  }});
+  container.prepend(note);
+}}
+
+// Esc helper: ends every active carry-over; true if there was one.
+function clearCarry() {{
+  let any = false;
+  for (const [state, rerender] of [[winState, renderWinMap], [varMapState, renderVarMap]]) {{
+    if (state.carry) {{
+      state.carry = null;
+      rerender();
+      any = true;
+    }}
+  }}
+  return any;
+}}
+
 // Keeps the axis dropdowns aligned with the plot area when the chart resizes:
 // Y just above the y-axis, X centred under the plot.
 const placeAxisControls = {{
@@ -2611,15 +3114,18 @@ function addAxisControls(chart, ax, ay, state, rerender) {{
       .join("");
     ctl.innerHTML = `${{axisSelectHtml(state[a.key])}}<select class="axis-scale">${{scaleOptions}}</select>`;
     const [quantity, scale] = ctl.querySelectorAll("select");
+    quantity.after(propHelpButton(propHelpKey(state[a.key])));
     quantity.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis`);
     scale.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis scale`);
     quantity.addEventListener("change", (e) => {{
+      carryFromZoom(state, chart);
       state[a.key] = e.target.value;
       state[a.key + "scale"] = null;  // the new quantity starts on its default scale
       rememberWinFocus(e.target, a.key, "quantity");
       rerender();
     }});
     scale.addEventListener("change", (e) => {{
+      carryFromZoom(state, chart);
       state[a.key + "scale"] = e.target.value;
       rememberWinFocus(e.target, a.key, "scale");
       rerender();
@@ -2678,6 +3184,7 @@ function renderWinMap() {{
   // Ranges are shared by every map of a split, so they compare directly.
   const {{ ax, ay, points, hidden }} = placePoints(rows, winState, xLabel, yLabel);
   const shared = {{ ax, ay, hidden, total: points.length }};
+  carriedLast(winState, points);
 
   const groups = winGroups(points);
   for (const [name, test] of groups) {{
@@ -2694,6 +3201,7 @@ function renderWinMap() {{
     ${{symNote ? symNote + "." : ""}}
     ${{shared.total}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis — choose symlog to show them)` : ""}}${{missing ? `; ${{missing}} without a value for ${{missing === 1 ? "this" : "these"}} ${{[...new Set([ax.label, ay.label])].length > 1 ? "axes" : "axis"}}` : ""}}.`;
   container.appendChild(note);
+  carryNote(container, winState, points, renderWinMap);
   restoreWinFocus();
 }}
 
@@ -2733,14 +3241,15 @@ function buildWinMap(box, points, shared, group) {{
     tie: points.filter((p) => p.neutral).length,
   }};
 
-  const faded = (p) => highlightedSource && sourceOf(p.label) !== highlightedSource;
+  const faded = (p) =>
+    (highlightedSource && sourceOf(p.label) !== highlightedSource) || !carried(winState, p.label);
   const chart = new Chart(canvas, {{
     type: "scatter",
     data: {{
       datasets: [{{
         label: "networks",
         data: points,
-        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 8 : 5),
+        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 8 : ctx.raw && !carried(winState, ctx.raw.label) ? 3.5 : 5),
         pointHoverRadius: 8,
         pointBackgroundColor: (ctx) => (ctx.raw ? withAlpha(colorOf(ctx.raw), faded(ctx.raw) ? 0.15 : 0.8) : colTie),
         pointBorderColor: (ctx) => (ctx.raw?.label === selectedNetwork ? primary : withAlpha(surface, 0.9)),
@@ -2880,13 +3389,26 @@ const runLog = {{ cl: false, mod: true }};
 
 // Networks with runs, in the order chosen in the section header: as in the
 // panel, or by codelength spread inside the panel's groups.
+// Hit-rate filter of the run-to-run page: true if the network passes it.
+// Hits = runs that reached the network's best codelength. An empty or
+// invalid number leaves the filter off.
+function passesHitFilter(label) {{
+  const mode = document.getElementById("runs-hit-mode")?.value || "any";
+  const x = Number(document.getElementById("runs-hit")?.value.trim());
+  if (mode === "any" || !Number.isInteger(x) || x < 0) return true;
+  const s = varStats(label);
+  const hits = Math.round(s.best_share * s.n);
+  return mode === "min" ? hits >= x : mode === "max" ? hits <= x : hits === x;
+}}
+
 function runsKeep(keep) {{
-  const rows = keep.filter(([label]) => varStats(label));
+  const rows = keep.filter(([label]) => varStats(label) && passesHitFilter(label));
   const order = document.getElementById("runs-order").value;
   if (order === "panel") return rows;
-  const dir = order === "asc" ? 1 : -1;
+  const dir = order.endsWith("asc") ? 1 : -1;
+  const key = order.startsWith("ami") ? "ami_mean" : "spread";
   return rows
-    .map((r, n) => ({{ r, n, s: varStats(r[0]).spread, g: groupRank(r[0]) }}))
+    .map((r, n) => ({{ r, n, s: varStats(r[0])[key], g: groupRank(r[0]) }}))
     .sort((a, b) => {{
       if (a.g !== b.g) return a.g - b.g;
       if (a.s == null) return b.s == null ? a.n - b.n : 1;  // no value: last
@@ -3068,13 +3590,296 @@ function renderRunCharts(keep) {{
     }}, rows);
   buildMod();
 
+  // Partition similarity: each run's AMI to the network's best run (the
+  // best run itself is 1), only with --ami.
+  if (VAR.hasAmi) {{
+    const amiBox = addBox(container, true);
+    const amiOf = (i, k) => runsOf(i)?.ami?.[k] ?? null;
+    const medianAmi = (i) => median((runsOf(i)?.ami || []).filter((v, k) => !(v === 1 && k === bestRun(i))));
+    const bestRun = (i) => {{
+      const cl = runsOf(i)?.cl || [];
+      let b = -1;
+      cl.forEach((v, k) => {{
+        if (v != null && (b < 0 || v < cl[b])) b = k;
+      }});
+      return b;
+    }};
+    buildNetworkChart(amiBox, {{
+      ...common,
+      key: "runs:ami",
+      title: "Partition similarity: AMI of each run to the network's best run",
+      get: (run, i) => amiOf(i, +run - 1),
+      marks: (i) => (checked("runs-median") ? medianAmi(i) : null),
+      yScale: {{ min: 0, max: 1, ticks: {{ color: palette().ink, callback: (v) => `${{+(+v).toPrecision(3)}}` }} }},
+      tooltipLabel: (item) => {{
+        const s = statsOf(rows[item.dataIndex][1]);
+        if (s.ami_mean == null) return [runsLine(s), "no saved partitions"];
+        return [
+          runsLine(s),
+          `${{s.partitions}} different partition${{s.partitions === 1 ? "" : "s"}} among the runs`,
+          `AMI to the best run: mean ${{formatValue(s.ami_to_best)}} · lowest ${{formatValue(s.ami_to_best_min)}}`,
+          `AMI between all pairs of runs: mean ${{formatValue(s.ami_mean)}} · lowest ${{formatValue(s.ami_min)}}`,
+        ];
+      }},
+      tableColumns: [
+        {{ label: `Runs ${{VAR.version}}`, get: (r) => varStats(r.label)?.n }},
+        {{ label: "Different partitions", get: (r) => varStats(r.label)?.partitions }},
+        {{ label: "Mean AMI to the best run", get: (r) => varStats(r.label)?.ami_to_best }},
+        {{ label: "Lowest AMI to the best run", get: (r) => varStats(r.label)?.ami_to_best_min }},
+        {{ label: "Mean pairwise AMI", get: (r) => varStats(r.label)?.ami_mean }},
+        {{ label: "Median pairwise AMI", get: (r) => varStats(r.label)?.ami_median }},
+        {{ label: "Lowest pairwise AMI", get: (r) => varStats(r.label)?.ami_min }},
+        {{ label: "Spread (%)", get: (r) => varStats(r.label)?.spread }},
+      ],
+    }}, rows);
+  }}
+  renderLandscape(container, rows);
+
   const note = document.createElement("p");
   note.className = "win-note win-note-shared";
   note.innerHTML = `Each dot is one run of Infomap ${{VAR.version}} (different seed); the bar spans the lowest to the
     highest run, and the short horizontal dash marks the median of the runs. Hollow dots: fewer than ${{VAR.expected}} runs so far (with “Mark incomplete runs”).
+    ${{VAR.hasAmi ? `Partition similarity: adjusted mutual information (AMI, 1 = the same partition, around 0 = no more alike than chance) between
+    the runs' top-level modules; the best run (lowest codelength) is 1 by definition, and its median dash leaves it out. Two runs that both put every node in one
+    module count as identical (1); one such run against any other partition gives 0. Finer levels of the hierarchy are not compared. ` : ""}}
     ${{runLog.cl ? `Codelength axis symlog: linear within ±${{tickLabel(c)}} % of zero, logarithmic beyond. ` : ""}}
     ${{rows.length}} networks shown.`;
   container.appendChild(note);
+}}
+
+// ------------------------------------------------- solution landscape map
+
+// Sequential blue ramp (references/palette.md, steps 100-700): light = few
+// networks. In dark mode it runs the other way, so near-empty cells recede
+// toward the dark surface.
+const LANDSCAPE_RAMP = ["#cde2fb", "#b7d3f6", "#9ec5f4", "#86b6ef", "#6da7ec", "#5598e7", "#3987e5", "#2a78d6",
+  "#256abf", "#1c5cab", "#184f95", "#104281", "#0d366b"];
+const LANDSCAPE_BINS = 8;  // S in 0.1-wide bins from 0.1 to 0.9
+let landscapeCell = null;  // {{ k, b }} of the double-clicked cell (b = null: "all equal")
+let landscapeObserver = null;
+
+// Hit rate and S of a network's runs: k = runs at the best codelength,
+// S = (mean − best) ÷ (worst − best), the runs' mean position between best
+// (0) and worst (1); null when all runs are equal.
+function landscapeOf(label) {{
+  const runs = VAR.runs[label];
+  const s = varStats(label);
+  if (!runs || !s) return null;
+  const cl = runs.cl.filter((x) => x != null);
+  const k = Math.round(s.best_share * cl.length);
+  const col = Math.min(10, Math.max(1, Math.round((10 * k) / cl.length)));
+  if (s.worst === s.best) return {{ k: 10, col: 10, S: null, b: null }};
+  const mean = cl.reduce((a, b) => a + b, 0) / cl.length;
+  const S = (mean - s.best) / (s.worst - s.best);
+  const b = Math.min(LANDSCAPE_BINS - 1, Math.max(0, Math.floor((S - 0.1) * 10 + 1e-9)));
+  return {{ k, col, S, b }};
+}}
+
+// Heatmap: hit rate (columns) against S (rows), counting the networks in
+// each cell. Double-click a cell to list its networks in the table.
+function renderLandscape(container, rows) {{
+  const box = addBox(container, true);
+  const title = "Solution landscape: runs reaching the best vs where the runs sit";
+  const canvas = chartFrame(box, title, null);
+  box.querySelector(".zoom-group").remove();
+  const wrap = canvas.parentElement;
+  wrap.style.height = "380px";
+
+  const cells = new Map();  // "col:b" -> labels
+  const info = new Map();
+  for (const [label] of rows) {{
+    const l = landscapeOf(label);
+    if (!l) continue;
+    info.set(label, l);
+    const key = `${{l.col}}:${{l.b}}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(label);
+  }}
+  const max = Math.max(1, ...[...cells.values()].map((v) => v.length));
+  const dark = document.documentElement.getAttribute("data-theme") === "dark" ||
+    (document.documentElement.getAttribute("data-theme") !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const fill = (n) => {{
+    const t = Math.sqrt(n / max);  // square root: small counts stay visible
+    const step = Math.round(t * (LANDSCAPE_RAMP.length - 1));
+    return LANDSCAPE_RAMP[dark ? LANDSCAPE_RAMP.length - 1 - step : step];
+  }};
+  const textOn = (hex) => {{
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.45 ? "#0b0b0b" : "#ffffff";
+  }};
+  // Cells that cannot occur: with k hits, S is at most (10 − k) ÷ 10.
+  const possible = (col, b) => 0.1 + 0.1 * b <= (10 - col) / 10 + 1e-9;
+  const binText = (b) => `${{(0.1 + 0.1 * b).toFixed(1)}}–${{(0.2 + 0.1 * b).toFixed(1)}}`;
+
+  const M = {{ left: 92, right: 16, top: 14, bottom: 58 }};
+  let geo = null;
+  const draw = () => {{
+    const {{ ink, primary, border, surface }} = palette();
+    const w = wrap.clientWidth;
+    const h = wrap.clientHeight;
+    if (!w) return;  // hidden section
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    canvas.style.width = `${{w}}px`;
+    canvas.style.height = `${{h}}px`;
+    const g = canvas.getContext("2d");
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const cw = (w - M.left - M.right) / 10;
+    const ch = (h - M.top - M.bottom) / LANDSCAPE_BINS;
+    geo = {{ cw, ch }};
+    const font = Chart.defaults.font.family;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+
+    const cell = (col, b) => {{
+      // b = null: the merged "all runs equal" cell spanning the whole column
+      const x = M.left + (col - 1) * cw;
+      const y = b == null ? M.top : M.top + (LANDSCAPE_BINS - 1 - b) * ch;
+      return [x + 1, y + 1, cw - 2, (b == null ? LANDSCAPE_BINS * ch : ch) - 2];
+    }};
+    const paint = (col, b) => {{
+      const [x, y, cwi, chi] = cell(col, b);
+      const list = cells.get(`${{col}}:${{b}}`) || [];
+      if (b != null && !possible(col, b)) {{
+        // Cannot occur: hatched, so it does not read as "no networks".
+        g.save();
+        g.beginPath();
+        g.rect(x, y, cwi, chi);
+        g.clip();
+        g.strokeStyle = withAlpha(ink, 0.28);
+        g.lineWidth = 1;
+        for (let d = -chi; d < cwi; d += 7) {{
+          g.beginPath();
+          g.moveTo(x + d, y + chi);
+          g.lineTo(x + d + chi, y);
+          g.stroke();
+        }}
+        g.restore();
+        return;
+      }}
+      g.fillStyle = list.length ? fill(list.length) : withAlpha(border, 0.12);
+      g.fillRect(x, y, cwi, chi);
+      if (list.length) {{
+        g.fillStyle = textOn(fill(list.length));
+        g.font = `600 13px ${{font}}`;
+        g.fillText(String(list.length), x + cwi / 2, y + chi / 2 - (b == null ? 9 : 0));
+        if (b == null) {{
+          g.font = `12px ${{font}}`;
+          g.fillText("all runs equal", x + cwi / 2, y + chi / 2 + 9);
+        }}
+      }}
+      if (landscapeCell && landscapeCell.col === col && landscapeCell.b === b) {{
+        g.strokeStyle = primary;
+        g.lineWidth = 2.5;
+        g.strokeRect(x + 1, y + 1, cwi - 2, chi - 2);
+      }}
+    }};
+    for (let col = 1; col <= 9; col++) for (let b = 0; b < LANDSCAPE_BINS; b++) paint(col, b);
+    paint(10, null);
+
+    // Axes
+    g.fillStyle = ink;
+    g.font = `12px ${{font}}`;
+    for (let col = 1; col <= 10; col++) g.fillText(`${{col}}/10`, M.left + (col - 0.5) * cw, h - M.bottom + 14);
+    g.textAlign = "right";
+    for (let b = 0; b < LANDSCAPE_BINS; b++) g.fillText(binText(b), M.left - 8, M.top + (LANDSCAPE_BINS - 0.5 - b) * ch);
+    g.textAlign = "center";
+    g.font = `600 12px ${{font}}`;
+    g.fillText("Hit rate: runs reaching the best codelength", M.left + 5 * cw, h - 16);
+    g.save();
+    g.translate(16, M.top + (LANDSCAPE_BINS * ch) / 2);
+    g.rotate(-Math.PI / 2);
+    g.fillText("S: runs between best (0) and worst (1)", 0, 0);
+    g.restore();
+  }};
+
+  // Cell under the pointer: {{ col, b }} (b = null in the "all equal" column).
+  const cellAt = (e) => {{
+    if (!geo) return null;
+    const r = canvas.getBoundingClientRect();
+    const x = e.clientX - r.left - M.left;
+    const y = e.clientY - r.top - M.top;
+    const col = Math.floor(x / geo.cw) + 1;
+    const row = Math.floor(y / geo.ch);
+    if (col < 1 || col > 10 || row < 0 || row >= LANDSCAPE_BINS) return null;
+    if (col === 10) return {{ col, b: null }};
+    const b = LANDSCAPE_BINS - 1 - row;
+    return possible(col, b) ? {{ col, b }} : null;
+  }};
+  canvas.addEventListener("mousemove", (e) => {{
+    const c = cellAt(e);
+    if (!c) {{
+      canvas.title = "";
+      canvas.style.cursor = "";
+      return;
+    }}
+    const n = (cells.get(`${{c.col}}:${{c.b}}`) || []).length;
+    canvas.style.cursor = "pointer";
+    canvas.title = c.b == null
+      ? `All 10 runs gave the same codelength: ${{n}} network${{n === 1 ? "" : "s"}} · double-click to list them`
+      : `Best reached in ${{c.col}}/10 runs, S ${{binText(c.b)}}: ${{n}} network${{n === 1 ? "" : "s"}} · double-click to list them`;
+  }});
+
+  // The table under the heatmap: the networks of the chosen cell (or all).
+  const fake = {{ canvas, currentDevicePixelRatio: window.devicePixelRatio || 1 }};
+  fake.$table = {{
+    key: "runs:landscape",
+    get title() {{
+      if (!landscapeCell) return `${{title}} · all networks`;
+      return landscapeCell.b == null
+        ? `${{title}} · all runs equal`
+        : `${{title}} · hit rate ${{landscapeCell.col}}/10, S ${{binText(landscapeCell.b)}}`;
+    }},
+    columns: [
+      {{ label: "Runs at the best", get: (r) => (info.get(r.label) ? Math.round(varStats(r.label).best_share * varStats(r.label).n) : null) }},
+      {{ label: "S (0 = at best, 1 = at worst)", get: (r) => info.get(r.label)?.S ?? null }},
+      {{ label: "Spread (%)", get: (r) => varStats(r.label)?.spread }},
+      {{ label: "Different codelengths", get: (r) => varStats(r.label)?.distinct }},
+    ],
+    rows: () =>
+      rows
+        .filter(([label]) => {{
+          const l = info.get(label);
+          if (!l) return false;
+          return !landscapeCell || (l.col === landscapeCell.col && l.b === landscapeCell.b);
+        }})
+        .map(([label, i]) => ({{ label, i }})),
+  }};
+  canvas.addEventListener("dblclick", (e) => {{
+    const c = cellAt(e);
+    if (!c) return;
+    const same = landscapeCell && landscapeCell.col === c.col && landscapeCell.b === c.b;
+    landscapeCell = same ? null : c;  // the same cell again: back to all networks
+    draw();
+    openTableKey = fake.$table.key;
+    tableSort = null;
+    renderTable(fake);
+    box.querySelector(".data-table")?.scrollIntoView({{ block: "nearest", behavior: "smooth" }});
+  }});
+  box.querySelector("[data-table]").addEventListener("click", () => {{
+    if (openTableKey === fake.$table.key) return closeTable();
+    openTableKey = fake.$table.key;
+    tableSort = null;
+    renderTable(fake);
+  }});
+  box.querySelector("[data-export]").addEventListener("click", () => exportPng(fake, title));
+
+  landscapeObserver?.disconnect();
+  landscapeObserver = new ResizeObserver(draw);
+  landscapeObserver.observe(wrap);
+  draw();
+  renderTable(fake);  // an open table follows through rebuilds
+
+  const note = document.createElement("p");
+  note.className = "win-note";
+  note.textContent =
+    `Each cell counts the networks with that hit rate and S (${{dark ? "brighter" : "darker"}} = more networks). ` +
+    "S = (mean − best) ÷ (worst − best) of the 10 runs. " +
+    "Hatched cells cannot occur: with k runs at the best, S lies between 0.1 and (10 − k) ÷ 10. " +
+    "Double-click a cell to list its networks in the table; double-click it again for all networks.";
+  box.appendChild(note);
 }}
 
 // "What makes runs vary": one point per network, placed by two chosen
@@ -3108,11 +3913,17 @@ function renderVarMap() {{
     return;
   }}
   const {{ ax, ay, points, hidden }} = placePoints(rows, varMapState, xLabel, yLabel);
+  carriedLast(varMapState, points);
+  carryNote(container, varMapState, points, renderVarMap);
   const box = addBox(container, true);
   const title = `${{yLabel}} vs ${{xLabel}}`;
   const canvas = chartFrame(box, title, null);
   const {{ surface }} = palette();
-  const styling = pointStyling((ctx) => (ctx.raw?.label ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label) }} : null));
+  const styling = pointStyling((ctx) =>
+    ctx.raw?.label
+      ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label), dim: !carried(varMapState, ctx.raw.label) }}
+      : null,
+  );
   const chart = new Chart(canvas, {{
     type: "scatter",
     data: {{ datasets: [{{ label: "networks", data: points, ...styling }}] }},
@@ -4089,13 +4900,18 @@ if (window.ChartZoom) Chart.register(window.ChartZoom);
 // Esc: back to the full view -- the zoomed chart under the pointer, or else
 // every zoomed chart. Not while typing in a box or list.
 document.addEventListener("keydown", (e) => {{
-  if (e.key !== "Escape" || e.target.closest?.("input, select, textarea")) return;
+  if (e.key !== "Escape" || e.target.closest?.("input, textarea")) return;
   const zoomed = charts.filter((c) => c.isZoomedOrPanned?.());
-  const targets = hoveredChart && zoomed.includes(hoveredChart) ? [hoveredChart] : zoomed;
-  targets.forEach((c) => {{
-    c.resetZoom();
-    zoomChanged(c);
-  }});
+  if (zoomed.length && !e.target.closest?.("select")) {{
+    const targets = hoveredChart && zoomed.includes(hoveredChart) ? [hoveredChart] : zoomed;
+    targets.forEach((c) => {{
+      c.resetZoom();
+      zoomChanged(c);
+    }});
+    return;
+  }}
+  // Not zoomed (or in a dropdown): end the maps' carried-over highlight.
+  clearCarry();
 }});
 
 document.getElementById("theme-toggle").addEventListener("click", () => {{
@@ -4138,6 +4954,8 @@ def main() -> None:
     parser.add_argument("--features", type=Path, help="network_features.csv from compute_features.py")
     parser.add_argument("--runs", type=Path, nargs="+",
                         help="per-run CSV(s) from run_benchmarks_cluster.py --runs-output (run-to-run variability views)")
+    parser.add_argument("--ami", type=Path,
+                        help="var_ami.csv from partition_similarity.py (with --runs); its *_runs.csv next to it is read too")
     args = parser.parse_args()
 
     if not args.csv_path.exists():
@@ -4157,6 +4975,13 @@ def main() -> None:
             sys.exit(f"{path} does not exist")
         run_rows += load_rows(path)
     chart_data["variability"] = build_variability(run_rows, chart_data["datasets"])
+    ami_matched = None
+    if args.ami:
+        ami_runs_path = args.ami.with_name(args.ami.stem + "_runs.csv")
+        for path in (args.ami, ami_runs_path):
+            if not path.exists():
+                sys.exit(f"{path} does not exist -- run partition_similarity.py first")
+        ami_matched = add_partition_similarity(chart_data["variability"], load_rows(args.ami), load_rows(ami_runs_path))
     args.out_path.write_text(render_html(rows, chart_data, args.csv_path.name), encoding="utf-8")
     matched = len(chart_data["features"])
     extra = f", properties for {matched} of {len(chart_data['datasets'])} networks" if features is not None else ""
@@ -4164,6 +4989,8 @@ def main() -> None:
         var = chart_data["variability"]
         extra += (f", run variability (Infomap {var['version']}) for {len(var['stats'])} networks"
                   if var else ", no usable rows in the per-run CSV")
+    if ami_matched is not None:
+        extra += f", partition similarity (AMI) for {ami_matched} networks"
     print(f"Wrote {args.out_path} ({len(rows)} rows{extra})")
 
 
