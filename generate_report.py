@@ -69,6 +69,19 @@ FEATURE_LABELS = {
 AS_BENCHMARKED = "Computed on the network as benchmarked: unweighted, repeated links merged, only nodes with at least one link."
 SIMPLE_VIEW = "Uses the simplified undirected view: link directions dropped, repeated links and self-loops removed."
 PROP_HELP = {
+    "duplicates": {
+        "title": "Hide duplicates",
+        "lines": [
+            "Some networks are in the data twice under different names, mostly SNAP networks that netzschleuder hosts again "
+            "(e.g. soc-Epinions1 = epinions_trust, web-Stanford = stanford_web).",
+            "Found by comparing nodes, edges and every structural property: 14 identical pairs, 3 almost identical "
+            "(karate 77 vs 78 links, wiki-Vote vs elec, as-Caida vs caida_as) and email-Enron stored once as undirected, once as directed both ways.",
+            "Checked: one copy of each pair is left out (kept: the SNAP copy, SNAP being the original source; football, jdk; "
+            "pyg's KarateClub, Zachary's original 78 links), so every network counts once "
+            "in the charts, summaries and statistics. Unchecked: both copies are shown -- each pair is then a free test of how much "
+            "the results of the same network vary between runs.",
+        ],
+    },
     "nodes": {
         "title": "Nodes",
         "lines": [
@@ -229,6 +242,60 @@ PROP_HELP = {
         ],
     },
 }
+# Network properties of the PCA view, in this order: [axis key, transform,
+# fill]. transform: "log" (log10, for sizes spanning orders of magnitude),
+# "log1p" (log10(1 + v), for counts that can be 0) or "none" (shares and
+# coefficients). fill: the value an undirected network gets for a
+# directed-only property -- a number, or the column whose value it takes
+# (every link of an undirected network is mutual; its strong components are
+# its components).
+PCA_FEATURES = [
+    ["net:nodes", "log", None],
+    ["net:edges", "log", None],
+    ["net:density", "log", None],
+    ["feat:avg_degree", "log", None],
+    ["feat:max_degree", "log", None],
+    ["feat:degree_heterogeneity", "log", None],
+    ["feat:self_loops", "log1p", None],
+    ["feat:reciprocity", "none", 1],
+    ["feat:components", "log", None],
+    ["feat:largest_component_share", "none", None],
+    ["feat:largest_scc_share", "none", "largest_component_share"],
+    ["feat:dangling_share", "none", None],
+    ["feat:dangling_flow", "none", None],
+    ["feat:degree_assortativity", "none", None],
+    ["feat:transitivity", "none", None],
+    ["feat:avg_local_clustering", "none", None],
+    ["feat:max_kcore", "log", None],
+    ["feat:diameter_lower_bound", "log", None],
+    ["feat:avg_path_length_sampled", "log", None],
+]
+
+# The same network under two names (found by comparing nodes, edges and every
+# structural property in network_features.csv). [hidden copy, kept copy, how].
+# "Hide duplicates" leaves out the first of each pair. SNAP is the original
+# source of the networks netzschleuder re-hosts, so its copy is kept.
+DUPLICATES = [
+    ["netzschleuder/epinions_trust", "snap/soc-Epinions1", "identical"],
+    ["netzschleuder/bitcoin_trust", "snap/soc-sign-bitcoin-otc", "identical"],
+    ["netzschleuder/bitcoin_alpha", "snap/soc-sign-bitcoin-alpha", "identical"],
+    ["netzschleuder/dblp_coauthor_snap", "snap/com-DBLP", "identical"],
+    ["netzschleuder/email_eu", "snap/email-EuAll", "identical"],
+    ["netzschleuder/arxiv_citation", "snap/cit-HepPh", "identical"],
+    ["netzschleuder/arxiv_authors", "snap/ca-AstroPh", "identical"],
+    ["netzschleuder/notre_dame_web", "snap/web-NotreDame", "identical"],
+    ["netzschleuder/stanford_web", "snap/web-Stanford", "identical"],
+    ["netzschleuder/amazon_copurchases", "snap/amazon0302", "identical"],
+    ["netzschleuder/gnutella", "snap/p2p-Gnutella04", "identical"],
+    ["netzschleuder/social_location", "snap/loc-Gowalla", "identical"],
+    ["netzschleuder/football_tsevans", "netzschleuder/football", "identical"],
+    ["netzschleuder/software_dependencies", "netzschleuder/jdk", "identical"],
+    ["netzschleuder/elec", "snap/wiki-Vote", "almost identical (3 nodes, 14 links differ)"],
+    ["netzschleuder/caida_as", "snap/as-Caida", "almost identical (86 nodes, 1,040 links differ)"],
+    ["netzschleuder/karate", "pyg/KarateClub", "almost identical (77 vs 78 links; 78 is Zachary's original)"],
+    ["netzschleuder/email_enron", "snap/email-Enron", "same links, stored as directed in both directions"],
+]
+
 # Feature columns that are keys, duplicates of benchmark columns or bookkeeping.
 FEATURE_SKIP = {"source", "dataset", "domain", "domain_all", "directed", "nodes", "edges", "density",
                 "path_samples", "compute_seconds", "errors"}
@@ -511,7 +578,25 @@ def add_partition_similarity(var: dict, ami_rows: list[dict], ami_run_rows: list
 
 def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
-    data_json = json.dumps({**chart_data, "propHelp": PROP_HELP})
+    present = set(chart_data.get("datasets") or [])
+    duplicates = [d for d in DUPLICATES if d[0] in present and d[1] in present]
+    data_json = json.dumps({**chart_data, "propHelp": PROP_HELP, "pcaFeatures": PCA_FEATURES, "duplicates": duplicates})
+    # Network features (PCA), only with --features.
+    has_features = bool(chart_data.get("featureColumns"))
+    pca_option = """
+          <option value="pca">Network features (PCA)</option>""" if has_features else ""
+    pca_section = """
+      <section class="view" data-view="pca">
+        <h2 class="section-title">Network features (PCA) <span class="section-note">principal component analysis
+          of the network properties, for the networks that match the filters</span></h2>
+        <p class="pca-intro">Each network is described by many properties at once. PCA finds the few directions
+          (<b>principal components</b>, PC1, PC2, …) along which the networks differ most, so they can be drawn on a
+          plane: networks close together have similar properties. Arrows show which properties point where; the bar
+          charts show how strongly each property goes with a component and how much of the variation each component
+          captures.</p>
+        <div id="pca-controls" class="winmap-controls pca-controls"></div>
+        <div id="pca-charts" class="chart-grid"></div>
+      </section>""" if has_features else ""
 
     # Run-to-run variability views, only with --runs.
     var = chart_data.get("variability") or {}
@@ -592,6 +677,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --win-tie: {WIN_COLORS['tie'][0]};
 {source_css_vars(0)}
 {version_css_vars(0)}
+    --div-pos: #2a78d6;
+    --div-neg: #e34948;
   }}
   @media (prefers-color-scheme: dark) {{
     :root:where(:not([data-theme="light"])) .viz-root {{
@@ -609,6 +696,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
       --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
 {version_css_vars(1)}
+    --div-pos: #3987e5;
+    --div-neg: #e66767;
     }}
   }}
   :root[data-theme="dark"] .viz-root {{
@@ -626,6 +715,8 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     --win-tie: {WIN_COLORS['tie'][1]};
 {source_css_vars(1)}
 {version_css_vars(1)}
+    --div-pos: #3987e5;
+    --div-neg: #e66767;
   }}
 
   body {{ margin: 0; background: var(--surface-1); }}
@@ -720,8 +811,9 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     color: var(--text-secondary);
     margin: 0 0 0.6rem;
   }}
-  #source-filter, #direction-filter {{ display: flex; flex-direction: column; gap: 0.4rem; }}
-  #source-filter label, #direction-filter label {{ cursor: pointer; display: flex; align-items: center; gap: 0.45rem; }}
+  #source-filter, #direction-filter, #duplicate-filter {{ display: flex; flex-direction: column; gap: 0.4rem; }}
+  #source-filter label, #direction-filter label, #duplicate-filter label {{ cursor: pointer; display: flex; align-items: center; gap: 0.45rem; }}
+  .dup-row {{ display: flex; align-items: center; gap: 0.45rem; }}
   .swatch {{
     width: 0.8rem;
     height: 0.8rem;
@@ -901,7 +993,31 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     color: var(--text-secondary);
   }}
   .carry-note b {{ color: var(--text-primary); }}
+  .carry-note[hidden] {{ display: none; }}
+  .carry-bar {{ margin: 0.6rem 0 0.9rem; }}
+  .carry-note label {{ display: flex; align-items: center; gap: 0.3rem; color: var(--text-primary); }}
   .carry-note button {{ font-size: 0.8rem; padding: 0.1rem 0.6rem; }}
+  .pca-intro {{ margin: 0 0 0.8rem; max-width: 60rem; font-size: 0.9rem; color: var(--text-secondary); }}
+  .pca-controls {{ flex-direction: column; align-items: stretch; }}
+  .pca-controls [hidden] {{ display: none; }}
+  .pca-row {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.1rem; }}
+  .pca-features {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.9rem;
+    margin: 0;
+    padding: 0.5rem 0.7rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-size: 0.85rem;
+  }}
+  .pca-features legend {{ display: flex; align-items: center; gap: 0.4rem; padding: 0 0.3rem; color: var(--text-primary); }}
+  .pca-features legend button {{ font-size: 0.78rem; padding: 0.05rem 0.5rem; }}
+  .pca-feature {{ display: flex; align-items: center; gap: 0.25rem; white-space: nowrap; }}
+  .pca-map .canvas-wrap {{ height: 520px; }}
+  .pca-scale {{ display: flex; flex-direction: column; align-items: center; gap: 0.2rem; margin-top: 0.6rem; font-size: 0.8rem; color: var(--text-secondary); }}
+  .pca-ramp {{ width: min(22rem, 90%); height: 0.7rem; border-radius: 4px; }}
+  .pca-ramp-labels {{ display: flex; justify-content: space-between; width: min(22rem, 90%); color: var(--text-primary); }}
   .axis-ctl-y {{ margin-bottom: 0.25rem; }}
   .axis-ctl-x {{ justify-content: center; margin-top: 0.15rem; }}
   .axis-select {{
@@ -1110,6 +1226,10 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         <h3>Direction</h3>
         <div id="direction-filter"></div>
       </div>
+      <div class="panel-section" id="duplicate-section">
+        <h3>Duplicates</h3>
+        <div id="duplicate-filter"></div>
+      </div>
       <div class="panel-section">
         <h3>Size</h3>
         <div id="size-filter"></div>
@@ -1130,10 +1250,11 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <option value="compare">Version comparison</option>
           <option value="dumbbell">Version comparison (dumbbell)</option>
           <option value="winmap">Who wins where</option>
-          <option value="scaling">Scaling with network size</option>{var_options}
+          <option value="scaling">Scaling with network size</option>{var_options}{pca_option}
           <option value="all">Show all</option>
         </select>
       </div>
+      <div id="carry-bar" class="carry-note carry-bar" hidden></div>
 
       <section class="view" data-view="network">
         <h2 class="section-title">Per network</h2>
@@ -1184,7 +1305,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         </div>
         <div id="scaling-charts" class="chart-grid"></div>
       </section>
-{var_sections}
+{var_sections}{pca_section}
     </main>
   </div>
 </div>
@@ -1477,6 +1598,26 @@ function directionOf(label) {{
 
 // Directed / undirected checkboxes; like the source filter, they apply to
 // every chart, the summary and the search.
+// "Hide duplicates": the second copies of networks that are in the data
+// twice (CHART_DATA.duplicates, [hidden, kept, how]), left out by default.
+let hideDuplicates = true;
+const duplicateOf = new Map((CHART_DATA.duplicates || []).map(([hidden, kept, how]) => [hidden, {{ kept, how }}]));
+
+function renderDuplicateFilter() {{
+  const bar = document.getElementById("duplicate-filter");
+  if (!duplicateOf.size) {{
+    document.getElementById("duplicate-section").hidden = true;
+    return;
+  }}
+  bar.innerHTML = `<div class="dup-row"><label><input type="checkbox" ${{hideDuplicates ? "checked" : ""}} />
+    <span>Hide duplicates</span><span class="count">${{duplicateOf.size}}</span></label></div>`;
+  bar.querySelector(".dup-row").appendChild(propHelpButton("duplicates"));
+  bar.querySelector("input").addEventListener("change", (e) => {{
+    hideDuplicates = e.target.checked;
+    applyFilter();
+  }});
+}}
+
 function renderDirectionFilter() {{
   const bar = document.getElementById("direction-filter");
   const counts = {{ directed: 0, undirected: 0 }};
@@ -1629,6 +1770,8 @@ function orderedDatasets() {{
   return CHART_DATA.datasets
     .map((label, i) => [label, i, sortValue(label, i), groupRank(label)])
     .filter(([label]) => selectedSources.has(sourceOf(label)) && selectedDirections.has(directionOf(label)) && inSizeRange(label))
+    .filter(([label]) => !(carry && carryOnly) || carry.has(label))
+    .filter(([label]) => !(hideDuplicates && duplicateOf.has(label)))
     .sort((a, b) => {{
       if (a[3] !== b[3]) return a[3] - b[3];
       if (a[2] == null) return b[2] == null ? a[1] - b[1] : 1;
@@ -1641,6 +1784,7 @@ function orderedDatasets() {{
 function applyFilter() {{
   const keep = orderedDatasets();
   document.getElementById("visible-count").textContent = `${{keep.length}} of ${{CHART_DATA.datasets.length}} networks shown`;
+  renderCarryBar();
   renderCharts();
 }}
 
@@ -2050,7 +2194,13 @@ function pointStyling(info) {{
   const state = (ctx) => {{
     const p = info(ctx) || {{ label: "" }};
     const source = sourceOf(p.label || "");
-    return {{ ...p, source, selected: p.label === selectedNetwork, incomplete: checked("mark-incomplete") && p.incomplete }};
+    return {{
+      ...p,
+      source,
+      selected: p.label === selectedNetwork,
+      incomplete: checked("mark-incomplete") && p.incomplete,
+      dim: p.dim || (!!p.label && !carried(p.label)),
+    }};
   }};
   // p.dim (optional): faded too, e.g. outside a map's carried-over selection.
   return {{
@@ -3025,63 +3175,70 @@ function mapAxis(a) {{
   }};
 }}
 
-// Carry-over between axis choices on a map: when an axis (or its scale)
-// changes while the map is zoomed in, the networks that were in view stay
-// highlighted on the new map and the rest fade (state.carry, a Set of
-// labels). Zooming in again and changing an axis narrows the set further.
-// Esc or "Clear" ends it.
-function carryFromZoom(state, chart) {{
-  const grid = chart.canvas.closest(".chart-grid");
-  const zoomed = charts.filter((c) => grid?.contains(c.canvas) && c.isZoomedOrPanned?.());
-  if (!zoomed.length) return;
+// Carry-over of a zoomed view: when an axis (or its scale) of a map changes,
+// or another panel is chosen under "Show", while a chart is zoomed in, the
+// networks in its view become the highlighted set (carry, a Set of labels).
+// It is shared by every panel: highlighted networks keep their colour and are
+// drawn on top, the others fade. Zooming in again and carrying narrows the
+// set to the networks in both. "Show only these" (carryOnly) turns it into a
+// filter instead. Esc or "Clear" ends it.
+let carry = null;
+let carryOnly = false;
+
+// Adds the networks in view of the zoomed charts among *list* to the carry
+// (intersecting with an existing one). True when the carry changed.
+function carryFromCharts(list) {{
+  const zoomed = list.filter((c) => c.$table && c.isZoomedOrPanned?.());
+  if (!zoomed.length) return false;
   const inView = new Set();
-  for (const c of zoomed) {{
-    const {{ x, y }} = c.scales;
-    for (const p of c.data.datasets[0].data) {{
-      if (p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max) inView.add(p.label);
-    }}
-  }}
-  if (!inView.size) return;
-  const narrowed = state.carry ? new Set([...inView].filter((l) => state.carry.has(l))) : inView;
-  state.carry = narrowed.size ? narrowed : inView;
+  for (const c of zoomed) for (const r of c.$table.rows()) inView.add(r.label);
+  if (!inView.size) return false;
+  const narrowed = carry ? new Set([...inView].filter((l) => carry.has(l))) : inView;
+  carry = narrowed.size ? narrowed : inView;
+  return true;
 }}
 
-function carried(state, label) {{
-  return !state.carry || state.carry.has(label);
+// The zoomed charts in the same grid as *chart* (e.g. the maps of a split).
+function carryFromZoom(chart) {{
+  const grid = chart.canvas.closest(".chart-grid");
+  return carryFromCharts(charts.filter((c) => grid?.contains(c.canvas)));
+}}
+
+function carried(label) {{
+  return !carry || carry.has(label);
 }}
 
 // Highlighted networks drawn last, on top of the faded ones.
-function carriedLast(state, points) {{
-  if (state.carry) points.sort((p, q) => carried(state, p.label) - carried(state, q.label));
+function carriedLast(points) {{
+  if (carry) points.sort((p, q) => carried(p.label) - carried(q.label));
 }}
 
-// Line above a map while a carry-over is active.
-function carryNote(container, state, points, rerender) {{
-  if (!state.carry) return;
-  const shown = points.filter((p) => state.carry.has(p.label)).length;
-  const note = document.createElement("div");
-  note.className = "carry-note";
-  note.innerHTML = `<span><b>${{state.carry.size}}</b> network${{state.carry.size === 1 ? "" : "s"}} from the zoomed view highlighted${{
-    shown < state.carry.size ? ` (${{shown}} on this map; the others have no value here or are filtered out)` : ""
-  }}</span><button type="button">Clear</button><span>or press Esc</span>`;
-  note.querySelector("button").addEventListener("click", () => {{
-    state.carry = null;
-    rerender();
+// The bar under "Show" while a carry-over is active.
+function renderCarryBar() {{
+  const bar = document.getElementById("carry-bar");
+  if (!bar) return;
+  bar.hidden = !carry;
+  if (!carry) return bar.replaceChildren();
+  const matching = orderedDatasets().length;
+  bar.innerHTML = `<span><b>${{carry.size}}</b> network${{carry.size === 1 ? "" : "s"}} from a zoomed view ${{
+    carryOnly ? "shown" : "highlighted"
+  }} on every panel${{carryOnly && matching < carry.size ? ` (${{matching}} of them match the other filters)` : ""}}</span>
+    <label><input type="checkbox" ${{carryOnly ? "checked" : ""}} /> Show only these</label>
+    <button type="button">Clear</button><span>or press Esc</span>`;
+  bar.querySelector("input").addEventListener("change", (e) => {{
+    carryOnly = e.target.checked;
+    applyFilter();
   }});
-  container.prepend(note);
+  bar.querySelector("button").addEventListener("click", clearCarry);
 }}
 
-// Esc helper: ends every active carry-over; true if there was one.
+// Esc / Clear: ends the carry-over; true if there was one.
 function clearCarry() {{
-  let any = false;
-  for (const [state, rerender] of [[winState, renderWinMap], [varMapState, renderVarMap]]) {{
-    if (state.carry) {{
-      state.carry = null;
-      rerender();
-      any = true;
-    }}
-  }}
-  return any;
+  if (!carry) return false;
+  carry = null;
+  carryOnly = false;
+  applyFilter();
+  return true;
 }}
 
 // Keeps the axis dropdowns aligned with the plot area when the chart resizes:
@@ -3118,17 +3275,17 @@ function addAxisControls(chart, ax, ay, state, rerender) {{
     quantity.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis`);
     scale.setAttribute("aria-label", `${{a.key.toUpperCase()}} axis scale`);
     quantity.addEventListener("change", (e) => {{
-      carryFromZoom(state, chart);
+      const changed = carryFromZoom(chart);
       state[a.key] = e.target.value;
       state[a.key + "scale"] = null;  // the new quantity starts on its default scale
       rememberWinFocus(e.target, a.key, "quantity");
-      rerender();
+      changed ? applyFilter() : rerender();
     }});
     scale.addEventListener("change", (e) => {{
-      carryFromZoom(state, chart);
+      const changed = carryFromZoom(chart);
       state[a.key + "scale"] = e.target.value;
       rememberWinFocus(e.target, a.key, "scale");
-      rerender();
+      changed ? applyFilter() : rerender();
     }});
     if (a.key === "y") wrap.before(ctl);
     else wrap.after(ctl);
@@ -3184,7 +3341,7 @@ function renderWinMap() {{
   // Ranges are shared by every map of a split, so they compare directly.
   const {{ ax, ay, points, hidden }} = placePoints(rows, winState, xLabel, yLabel);
   const shared = {{ ax, ay, hidden, total: points.length }};
-  carriedLast(winState, points);
+  carriedLast(points);
 
   const groups = winGroups(points);
   for (const [name, test] of groups) {{
@@ -3201,7 +3358,6 @@ function renderWinMap() {{
     ${{symNote ? symNote + "." : ""}}
     ${{shared.total}} networks shown${{hidden ? `; ${{hidden}} left out (value ≤ 0 on a log axis — choose symlog to show them)` : ""}}${{missing ? `; ${{missing}} without a value for ${{missing === 1 ? "this" : "these"}} ${{[...new Set([ax.label, ay.label])].length > 1 ? "axes" : "axis"}}` : ""}}.`;
   container.appendChild(note);
-  carryNote(container, winState, points, renderWinMap);
   restoreWinFocus();
 }}
 
@@ -3242,14 +3398,14 @@ function buildWinMap(box, points, shared, group) {{
   }};
 
   const faded = (p) =>
-    (highlightedSource && sourceOf(p.label) !== highlightedSource) || !carried(winState, p.label);
+    (highlightedSource && sourceOf(p.label) !== highlightedSource) || !carried(p.label);
   const chart = new Chart(canvas, {{
     type: "scatter",
     data: {{
       datasets: [{{
         label: "networks",
         data: points,
-        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 8 : ctx.raw && !carried(winState, ctx.raw.label) ? 3.5 : 5),
+        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 8 : ctx.raw && !carried(ctx.raw.label) ? 3.5 : 5),
         pointHoverRadius: 8,
         pointBackgroundColor: (ctx) => (ctx.raw ? withAlpha(colorOf(ctx.raw), faded(ctx.raw) ? 0.15 : 0.8) : colTie),
         pointBorderColor: (ctx) => (ctx.raw?.label === selectedNetwork ? primary : withAlpha(surface, 0.9)),
@@ -3461,7 +3617,7 @@ function runRangeBars(chart) {{
     const hi = Math.max(...values);
     if (hi === lo) return;
     const source = sourceOf(label);
-    const faded = highlightedSource && source !== highlightedSource;
+    const faded = (highlightedSource && source !== highlightedSource) || !carried(label);
     ctx.strokeStyle = withAlpha(sourceColor(source), faded ? 0.1 : 0.35);
     ctx.beginPath();
     ctx.moveTo(px, y.getPixelForValue(lo));
@@ -3913,15 +4069,14 @@ function renderVarMap() {{
     return;
   }}
   const {{ ax, ay, points, hidden }} = placePoints(rows, varMapState, xLabel, yLabel);
-  carriedLast(varMapState, points);
-  carryNote(container, varMapState, points, renderVarMap);
+  carriedLast(points);
   const box = addBox(container, true);
   const title = `${{yLabel}} vs ${{xLabel}}`;
   const canvas = chartFrame(box, title, null);
   const {{ surface }} = palette();
   const styling = pointStyling((ctx) =>
     ctx.raw?.label
-      ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label), dim: !carried(varMapState, ctx.raw.label) }}
+      ? {{ label: ctx.raw.label, incomplete: varIncomplete(ctx.raw.label) }}
       : null,
   );
   const chart = new Chart(canvas, {{
@@ -4302,7 +4457,7 @@ function buildDumbbell(box, spec, rows) {{
     // Same drawn area for every shape (measured with Chart.js at equal radius:
     // triangle 42 %, square and diamond 64 % of a circle).
     const size = {{ triangle: 1.55, rect: 1.25, rectRot: 1.25 }}[versionStyle(version).point] || 1;
-    const faded = (r) => highlightedSource && sourceOf(r.label) !== highlightedSource;
+    const faded = (r) => (highlightedSource && sourceOf(r.label) !== highlightedSource) || !carried(r.label);
     const hollow = (r) => checked("mark-incomplete") && isIncomplete(statusOf(version, r.i));
     return {{
       label: version,
@@ -4461,7 +4616,7 @@ function buildDumbbell(box, spec, rows) {{
       ctx.save();
       rows.forEach((r, n) => {{
         const source = sourceOf(r.label);
-        const faded = highlightedSource && source !== highlightedSource;
+        const faded = (highlightedSource && source !== highlightedSource) || !carried(r.label);
         ctx.fillStyle = faded ? withAlpha(sourceColor(source), 0.25) : sourceColor(source);
         ctx.fillRect(area.left - 11, y.getPixelForValue(n) - 8, 4, 16);
       }});
@@ -4827,6 +4982,582 @@ function renderCompare(keep) {{
   restoreThresholdFocus("cmp");
 }}
 
+// ------------------------------------------------------------------ PCA
+// "Network features (PCA)": principal component analysis of the network
+// properties, computed in the page for the networks that match the filters.
+// Each property is transformed (CHART_DATA.pcaFeatures: log for sizes),
+// missing values get the property's median, and all are standardised
+// (mean 0, standard deviation 1), so each counts equally. The components are
+// the eigenvectors of the properties' correlation matrix, largest eigenvalue
+// first; a network's score on a component is its standardised values
+// weighted by that eigenvector. Loadings are the correlations of each
+// property with each component (eigenvector × √eigenvalue, between −1 and 1).
+
+// Size-like properties ("Without size" leaves them out).
+const PCA_SIZE = new Set(["net:nodes", "net:edges", "net:density", "feat:max_degree", "feat:components", "feat:self_loops"]);
+const PCA_MAX_PCS = 10;
+const pcaState = {{
+  features: null,  // Set of chosen axis keys (null: all, on first render)
+  x: 0,            // component on the horizontal axis (0 = PC1)
+  y: 1,
+  color: "source", // "source" | "directed" | "domain" | an axis key (continuous)
+  domain: null,    // the highlighted domain with color "domain"
+  arrows: true,
+}};
+
+// [{{key, label, transform, get(label)}}] for the PCA properties in the data.
+function pcaFeatureList() {{
+  const cols = new Set((CHART_DATA.featureColumns || []).map(([c]) => c));
+  return (CHART_DATA.pcaFeatures || [])
+    .filter(([key]) => !key.startsWith("feat:") || cols.has(key.slice(5)))
+    .map(([key, transform, fill]) => {{
+      const col = key.slice(key.indexOf(":") + 1);
+      const feats = (l) => CHART_DATA.features[l] || {{}};
+      const raw = (l) => (key.startsWith("net:") ? CHART_DATA.info[l][col] : feats(l)[col]);
+      const get = (l) => {{
+        let v = raw(l);
+        if ((v == null || v === "") && fill != null && !CHART_DATA.info[l].directed) {{
+          v = typeof fill === "number" ? fill : feats(l)[fill];
+        }}
+        return v == null || v === "" || !Number.isFinite(+v) ? null : +v;
+      }};
+      return {{ key, label: axisOption(key)[2], transform, get }};
+    }});
+}}
+
+// Eigenvalues and eigenvectors of a symmetric matrix (cyclic Jacobi), largest first.
+function symmetricEigen(matrix) {{
+  const p = matrix.length;
+  const a = matrix.map((row) => row.slice());
+  const v = a.map((_, i) => a.map((_, j) => (i === j ? 1 : 0)));
+  for (let sweep = 0; sweep < 100; sweep++) {{
+    let off = 0;
+    for (let i = 0; i < p; i++) for (let j = i + 1; j < p; j++) off += a[i][j] ** 2;
+    if (off < 1e-24) break;
+    for (let i = 0; i < p; i++) {{
+      for (let j = i + 1; j < p; j++) {{
+        if (Math.abs(a[i][j]) < 1e-300) continue;
+        const theta = (a[j][j] - a[i][i]) / (2 * a[i][j]);
+        const t = (theta >= 0 ? 1 : -1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const c = 1 / Math.sqrt(t * t + 1);
+        const sn = t * c;
+        for (let k = 0; k < p; k++) {{
+          const aki = a[k][i], akj = a[k][j];
+          a[k][i] = c * aki - sn * akj;
+          a[k][j] = sn * aki + c * akj;
+        }}
+        for (let k = 0; k < p; k++) {{
+          const aik = a[i][k], ajk = a[j][k];
+          a[i][k] = c * aik - sn * ajk;
+          a[j][k] = sn * aik + c * ajk;
+        }}
+        for (let k = 0; k < p; k++) {{
+          const vki = v[k][i], vkj = v[k][j];
+          v[k][i] = c * vki - sn * vkj;
+          v[k][j] = sn * vki + c * vkj;
+        }}
+      }}
+    }}
+  }}
+  return a.map((_, i) => ({{ value: a[i][i], vector: v.map((row) => row[i]) }})).sort((x, y) => y.value - x.value);
+}}
+
+// PCA of the networks *labels* on the properties *feats*.
+// Returns {{features, scores[network][pc], loadings[feature][pc], shares[pc],
+// imputed: [[label, count]], dropped: [label]}}.
+function computePca(labels, feats) {{
+  const n = labels.length;
+  const columns = [];
+  const imputed = [];
+  const dropped = [];
+  for (const f of feats) {{
+    const vals = labels.map((l) => {{
+      const v = f.get(l);
+      if (v == null) return null;
+      if (f.transform === "log") return v > 0 ? Math.log10(v) : null;
+      if (f.transform === "log1p") return v >= 0 ? Math.log10(1 + v) : null;
+      return v;
+    }});
+    const present = vals.filter((v) => v != null);
+    if (!present.length) {{
+      dropped.push(f.label);
+      continue;
+    }}
+    const fill = median(present);
+    const filled = vals.map((v) => (v == null ? fill : v));
+    if (present.length < n) imputed.push([f.label, n - present.length]);
+    const mean = filled.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(filled.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
+    if (!(sd > 1e-12)) {{
+      dropped.push(f.label);  // the same value for every network: no information
+      continue;
+    }}
+    columns.push({{ f, z: filled.map((v) => (v - mean) / sd) }});
+  }}
+  const p = columns.length;
+  const corr = columns.map((ci) => columns.map((cj) => ci.z.reduce((acc, v, r) => acc + v * cj.z[r], 0) / (n - 1)));
+  const eig = symmetricEigen(corr);
+  // Sign: each component's largest loading points the positive way, so the
+  // picture does not flip between filter changes for no reason.
+  for (const e of eig) {{
+    const big = e.vector.reduce((b, v) => (Math.abs(v) > Math.abs(b) ? v : b), 0);
+    if (big < 0) e.vector = e.vector.map((v) => -v);
+  }}
+  const total = eig.reduce((a, e) => a + Math.max(0, e.value), 0) || 1;
+  const scores = labels.map((_, r) => eig.map((e) => e.vector.reduce((acc, w, j) => acc + w * columns[j].z[r], 0)));
+  const loadings = columns.map((_, j) => eig.map((e) => e.vector[j] * Math.sqrt(Math.max(0, e.value))));
+  return {{
+    features: columns.map((c) => c.f),
+    scores,
+    loadings,
+    shares: eig.map((e) => Math.max(0, e.value) / total),
+    imputed,
+    dropped,
+  }};
+}}
+
+function pcaIsDark() {{
+  const hex = palette().surface.replace("#", "");
+  if (hex.length < 6) return false;
+  const [r, g, b] = [0, 2, 4].map((k) => parseInt(hex.slice(k, k + 2), 16));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}}
+
+// Sequential blue ramp (references/palette.md), from low to high: light mode
+// from step 250 (still visible on the surface) to 700; dark mode from step 600
+// to 100, so a higher value always stands out more from the surface.
+const PCA_RAMP_LIGHT = ["#86b6ef", "#6da7ec", "#5598e7", "#3987e5", "#2a78d6", "#256abf", "#1c5cab", "#184f95", "#104281", "#0d366b"];
+const PCA_RAMP_DARK = ["#184f95", "#1c5cab", "#256abf", "#2a78d6", "#3987e5", "#5598e7", "#6da7ec", "#86b6ef", "#9ec5f4", "#b7d3f6", "#cde2fb"];
+
+// Point colours for the chosen "Colour by": {{name, color(label) (null: no
+// value, drawn hollow), value(label) (for tooltip/table), rank(label) (drawn
+// later = on top), legend (element), continuous}}.
+function pcaColorer(labels, index) {{
+  const mode = pcaState.color;
+  const legend = document.createElement("div");
+  const item = (color, text, count) =>
+    `<span class="win-item"><span class="win-swatch" style="background:${{color}}"></span>${{text}} <b>${{count}}</b></span>`;
+  if (mode === "source" || mode === "directed" || mode === "domain") {{
+    legend.className = "win-legend";
+    let name, value, color, rank;
+    if (mode === "source") {{
+      name = "Source";
+      value = (l) => sourceOf(l);
+      color = (l) => sourceColor(sourceOf(l));
+      rank = () => 0;
+    }} else if (mode === "directed") {{
+      name = "Directed";
+      value = (l) => (CHART_DATA.info[l].directed ? "directed" : "undirected");
+      const c = {{ directed: cssVar("--ver-1"), undirected: cssVar("--ver-2") }};
+      color = (l) => c[value(l)];
+      rank = () => 0;
+    }} else {{
+      name = "Domain";
+      value = (l) => (CHART_DATA.features[l] || {{}}).domain || "(none)";
+      const on = cssVar("--ver-1");
+      const off = cssVar("--win-tie");
+      color = (l) => (value(l) === pcaState.domain ? on : withAlpha(off, 0.55));
+      rank = (l) => (value(l) === pcaState.domain ? 1 : 0);
+    }}
+    const counts = new Map();
+    for (const l of labels) counts.set(value(l), (counts.get(value(l)) || 0) + 1);
+    if (mode === "domain") {{
+      const inside = counts.get(pcaState.domain) || 0;
+      legend.innerHTML = item(cssVar("--ver-1"), pcaState.domain, inside) + item(cssVar("--win-tie"), "other domains", labels.length - inside);
+    }} else {{
+      legend.innerHTML = [...counts]
+        .sort((a, b) => b[1] - a[1])
+        .map(([v, k]) => item(mode === "source" ? sourceColor(v) : color(labels.find((l) => value(l) === v)), v, k))
+        .join("");
+    }}
+    return {{ name, value, color, rank, legend, continuous: false }};
+  }}
+  // A quantity: colour by its rank among the shown networks (robust to
+  // skewed values), in ten-ish steps of one hue.
+  const [, , name, get] = axisOption(mode);
+  const raw = new Map(labels.map((l) => [l, get(l, index.get(l))]));
+  const ok = labels.filter((l) => raw.get(l) != null && Number.isFinite(+raw.get(l)));
+  const okSet = new Set(ok);
+  const sorted = ok.map((l) => +raw.get(l)).sort((a, b) => a - b);
+  const ramp = pcaIsDark() ? PCA_RAMP_DARK : PCA_RAMP_LIGHT;
+  const pct = (v) => {{
+    if (sorted.length < 2) return 0.5;
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) {{
+      const mid = (lo + hi) >> 1;
+      if (sorted[mid] < v) lo = mid + 1;
+      else hi = mid;
+    }}
+    let up = lo;
+    while (up < sorted.length && sorted[up] === v) up++;
+    return ((lo + up - 1) / 2) / (sorted.length - 1);
+  }};
+  const value = (l) => (okSet.has(l) ? +raw.get(l) : null);
+  const color = (l) => {{
+    const v = value(l);
+    return v == null ? null : ramp[Math.min(ramp.length - 1, Math.floor(pct(v) * ramp.length))];
+  }};
+  legend.className = "pca-scale";
+  const q = (f) => (sorted.length ? sorted[Math.round(f * (sorted.length - 1))] : null);
+  legend.innerHTML = `
+    <span class="pca-ramp" style="background:linear-gradient(to right, ${{ramp.join(", ")}})"></span>
+    <span class="pca-ramp-labels"><span>${{formatValue(q(0))}}</span><span>median ${{formatValue(q(0.5))}}</span><span>${{formatValue(q(1))}}</span></span>
+    <span>${{escapeHtml(name)}} — colour by rank among the ${{ok.length}} networks with a value${{
+      ok.length < labels.length ? `; ${{labels.length - ok.length}} without a value drawn hollow` : ""
+    }}</span>`;
+  return {{ name, value, color, rank: (l) => (value(l) == null ? -1 : pct(value(l))), legend, continuous: true }};
+}}
+
+// Chart box with a title and a PNG button (charts that list no networks).
+function simpleFrame(box, title, height) {{
+  box.innerHTML = `
+    <div class="chart-head">
+      <h2>${{title}}</h2>
+      <button data-export title="Download this chart as PNG">PNG</button>
+    </div>
+    <div class="canvas-wrap"${{height ? ` style="height:${{height}}px"` : ""}}><canvas></canvas></div>`;
+  return box.querySelector("canvas");
+}}
+
+// A PCA control changed: carry the zoomed map's networks over, then redraw.
+function pcaChange(apply) {{
+  const map = charts.find((c) => c.$table?.key === "pca");
+  const changed = map ? carryFromZoom(map) : false;
+  apply();
+  changed ? applyFilter() : renderPca();
+}}
+
+function renderPcaControls() {{
+  const box = document.getElementById("pca-controls");
+  if (!box) return;
+  const feats = pcaFeatureList();
+  if (!pcaState.features) pcaState.features = new Set(feats.map((f) => f.key));
+  const domains = [...new Set(Object.values(CHART_DATA.features || {{}}).map((f) => f.domain).filter(Boolean))].sort();
+  pcaState.domain ??= domains[0] || null;
+
+  const groups = new Map([["Categories", [["source", "Source"], ["directed", "Directed / undirected"]]]]);
+  if (domains.length) groups.get("Categories").push(["domain", "Domain (one highlighted)"]);
+  for (const [key, group, label] of axisOptions()) {{
+    if (!/^(net|feat|var):/.test(key)) continue;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push([key, label]);
+  }}
+  const colorOptions = [...groups]
+    .map(([g, opts]) => `<optgroup label="${{g}}">${{opts.map(([k, l]) => `<option value="${{k}}" ${{k === pcaState.color ? "selected" : ""}}>${{l}}</option>`).join("")}}</optgroup>`)
+    .join("");
+  box.innerHTML = `
+    <div class="pca-row">
+      <label>Horizontal <select id="pca-x"></select></label>
+      <label>Vertical <select id="pca-y"></select></label>
+      <label>Colour by <select id="pca-color">${{colorOptions}}</select></label>
+      <label id="pca-domain-wrap" ${{pcaState.color === "domain" ? "" : "hidden"}}>Highlight
+        <select id="pca-domain">${{domains.map((d) => `<option ${{d === pcaState.domain ? "selected" : ""}}>${{d}}</option>`).join("")}}</select></label>
+      <label><input id="pca-arrows" type="checkbox" ${{pcaState.arrows ? "checked" : ""}} /> Feature arrows</label>
+    </div>
+    <fieldset class="pca-features">
+      <legend>Properties in the PCA
+        <button type="button" data-pca-set="all">All</button>
+        <button type="button" data-pca-set="nosize" title="Leave out ${{feats.filter((f) => PCA_SIZE.has(f.key)).map((f) => f.label).join(", ")}}">Without size</button>
+        <button type="button" data-pca-set="none">None</button>
+      </legend>
+    </fieldset>`;
+  const fieldset = box.querySelector(".pca-features");
+  for (const f of feats) {{
+    const wrap = document.createElement("span");
+    wrap.className = "pca-feature";
+    const how = f.transform === "log" ? " (log)" : f.transform === "log1p" ? " (log 1+x)" : "";
+    wrap.innerHTML = `<label><input type="checkbox" value="${{f.key}}" ${{pcaState.features.has(f.key) ? "checked" : ""}} /> ${{f.label}}${{how}}</label>`;
+    const key = propHelpKey(f.key);
+    if (key) wrap.appendChild(propHelpButton(key));
+    fieldset.appendChild(wrap);
+  }}
+
+  fieldset.addEventListener("change", (e) => {{
+    if (e.target.type !== "checkbox") return;
+    pcaChange(() => {{
+      if (e.target.checked) pcaState.features.add(e.target.value);
+      else pcaState.features.delete(e.target.value);
+    }});
+  }});
+  fieldset.querySelectorAll("[data-pca-set]").forEach((b) =>
+    b.addEventListener("click", () => {{
+      const set = b.dataset.pcaSet;
+      pcaChange(() => {{
+        pcaState.features = new Set(
+          feats.filter((f) => set === "all" || (set === "nosize" && !PCA_SIZE.has(f.key))).map((f) => f.key),
+        );
+        fieldset.querySelectorAll("input[type=checkbox]").forEach((c) => (c.checked = pcaState.features.has(c.value)));
+      }});
+    }}),
+  );
+  const on = (id, fn) => document.getElementById(id).addEventListener("change", (e) => pcaChange(() => fn(e.target)));
+  on("pca-x", (t) => (pcaState.x = +t.value));
+  on("pca-y", (t) => (pcaState.y = +t.value));
+  on("pca-color", (t) => {{
+    pcaState.color = t.value;
+    document.getElementById("pca-domain-wrap").hidden = t.value !== "domain";
+  }});
+  on("pca-domain", (t) => (pcaState.domain = t.value));
+  on("pca-arrows", (t) => (pcaState.arrows = t.checked));
+}}
+
+function renderPca() {{
+  const container = document.getElementById("pca-charts");
+  if (!container) return;
+  clearCharts(container);
+  const index = new Map(orderedDatasets().map(([l, i]) => [l, i]));
+  const labels = [...index.keys()].filter((l) => CHART_DATA.features[l]);
+  const feats = pcaFeatureList().filter((f) => pcaState.features.has(f.key));
+  const empty = (text) => (container.innerHTML = `<p class="empty">${{text}}</p>`);
+  if (feats.length < 2) return empty("Choose at least two properties.");
+  if (labels.length < 3) return empty("Fewer than 3 networks with network properties match the filters.");
+  const pca = computePca(labels, feats);
+  if (pca.features.length < 2) return empty("Fewer than two of the chosen properties vary between these networks.");
+
+  const shown = Math.min(PCA_MAX_PCS, pca.features.length);
+  pcaState.x = Math.min(pcaState.x, shown - 1);
+  pcaState.y = Math.min(pcaState.y, shown - 1);
+  const X = pcaState.x;
+  const Y = pcaState.y;
+  const pct = (k) => `${{(100 * pca.shares[k]).toFixed(1)}}%`;
+  for (const [id, k] of [["pca-x", X], ["pca-y", Y]]) {{
+    document.getElementById(id).innerHTML = pca.shares
+      .slice(0, shown)
+      .map((_, j) => `<option value="${{j}}" ${{j === k ? "selected" : ""}}>PC${{j + 1}} (${{pct(j)}})</option>`)
+      .join("");
+  }}
+
+  const {{ ink, primary, border, surface }} = palette();
+  const colorer = pcaColorer(labels, index);
+  const row = new Map(labels.map((l, r) => [l, r]));
+  const points = labels
+    .map((l) => ({{ x: pca.scores[row.get(l)][X], y: pca.scores[row.get(l)][Y], label: l, i: index.get(l), c: colorer.color(l) }}))
+    .sort((a, b) => carried(a.label) - carried(b.label) || colorer.rank(a.label) - colorer.rank(b.label));
+
+  // --- the map
+  const box = addBox(container, true);
+  box.classList.add("pca-map");
+  const title = `Networks on PC${{X + 1}} and PC${{Y + 1}}`;
+  const canvas = chartFrame(box, title, null);
+  const reach = 0.85 * Math.min(...[X, Y].map((k) => Math.max(...pca.scores.map((s) => Math.abs(s[k]))) || 1));
+  const arrows = pca.features
+    .map((f, j) => ({{ label: f.label, a: pca.loadings[j][X], b: pca.loadings[j][Y] }}))
+    .map((o) => ({{ ...o, len: Math.hypot(o.a, o.b) }}))
+    .sort((p, q) => q.len - p.len)
+    .slice(0, 8);
+  const arrowPlugin = {{
+    id: "pcaArrows",
+    afterDatasetsDraw(chart) {{
+      if (!pcaState.arrows || X === Y) return;
+      const {{ ctx, chartArea: area, scales: {{ x: sx, y: sy }} }} = chart;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+      ctx.clip();
+      const ox = sx.getPixelForValue(0);
+      const oy = sy.getPixelForValue(0);
+      ctx.font = "12px system-ui, sans-serif";
+      for (const o of arrows) {{
+        const px = sx.getPixelForValue(o.a * reach);
+        const py = sy.getPixelForValue(o.b * reach);
+        const ang = Math.atan2(py - oy, px - ox);
+        ctx.strokeStyle = primary;
+        ctx.fillStyle = primary;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(px - 8 * Math.cos(ang - 0.4), py - 8 * Math.sin(ang - 0.4));
+        ctx.lineTo(px - 8 * Math.cos(ang + 0.4), py - 8 * Math.sin(ang + 0.4));
+        ctx.closePath();
+        ctx.fill();
+        const tx = px + 6 * Math.cos(ang);
+        const ty = py + 6 * Math.sin(ang) + 4;
+        haloText(ctx, o.label, tx, ty, Math.cos(ang) >= 0 ? "left" : "right", primary);
+      }}
+      ctx.restore();
+    }},
+  }};
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{
+      datasets: [{{
+        label: "networks",
+        data: points,
+        pointRadius: (ctx) => (ctx.raw?.label === selectedNetwork ? 7 : ctx.raw && !carried(ctx.raw.label) ? 3 : 4.5),
+        pointHoverRadius: 7,
+        pointBackgroundColor: (ctx) => {{
+          const c = ctx.raw?.c;
+          if (c == null) return surface;
+          return ctx.raw && !carried(ctx.raw.label) ? withAlpha(c.slice(0, 7), 0.15) : c;
+        }},
+        pointBorderColor: (ctx) => (ctx.raw?.label === selectedNetwork ? primary : ctx.raw?.c == null ? ink : surface),
+        pointBorderWidth: (ctx) => (ctx.raw?.label === selectedNetwork ? 2.5 : ctx.raw?.c == null ? 1.5 : 1),
+        pointHoverBorderColor: primary,
+      }}],
+    }},
+    plugins: [arrowPlugin],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          callbacks: {{
+            title: (items) => (items.length ? items[0].raw.label : ""),
+            afterTitle: (items) => {{
+              if (!items.length) return "";
+              const info = CHART_DATA.info[items[0].raw.label];
+              return `${{formatCount(info.nodes)}} nodes · ${{formatCount(info.edges)}} edges · ${{info.directed ? "directed" : "undirected"}}`;
+            }},
+            label: (item) => {{
+              const v = colorer.value(item.raw.label);
+              return [
+                `PC${{X + 1}}: ${{item.raw.x.toFixed(2)}} · PC${{Y + 1}}: ${{item.raw.y.toFixed(2)}}`,
+                `${{colorer.name}}: ${{v == null ? "no value" : typeof v === "number" ? formatValue(v) : v}}`,
+              ];
+            }},
+            labelColor: (item) => ({{ borderColor: surface, backgroundColor: item.raw.c ?? surface }}),
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{
+        x: {{ grid: {{ color: border }}, ticks: {{ color: ink }}, title: {{ display: true, text: `PC${{X + 1}} (${{pct(X)}} of the variation)`, color: ink }} }},
+        y: {{ grid: {{ color: border }}, ticks: {{ color: ink }}, title: {{ display: true, text: `PC${{Y + 1}} (${{pct(Y)}})`, color: ink }} }},
+      }},
+    }},
+  }});
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false);
+    return hit.length ? points[hit[0].index].label : null;
+  }};
+  chart.$table = {{
+    key: "pca",
+    title,
+    columns: [
+      {{ label: `PC${{X + 1}}`, get: (r) => r.p.x }},
+      {{ label: `PC${{Y + 1}}`, get: (r) => r.p.y }},
+      ...(["source", "directed"].includes(pcaState.color) ? [] : [{{ label: colorer.name, get: (r) => colorer.value(r.label) }}]),
+    ],
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      return points
+        .filter((p) => p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max)
+        .map((p) => ({{ label: p.label, i: p.i, p }}));
+    }},
+  }};
+  attachInteractions(chart, box, title, labelAt, null);
+  box.appendChild(colorer.legend);
+
+  // --- loadings of the two shown components
+  for (const k of X === Y ? [X] : [X, Y]) {{
+    const lbox = addBox(container, false);
+    const order = pca.features.map((f, j) => ({{ label: f.label, v: pca.loadings[j][k] }})).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+    const ltitle = `What PC${{k + 1}} means: correlation of each property with it`;
+    const lcanvas = simpleFrame(lbox, ltitle, Math.max(220, 26 * order.length + 60));
+    const pos = cssVar("--div-pos");
+    const neg = cssVar("--div-neg");
+    const lchart = new Chart(lcanvas, {{
+      type: "bar",
+      data: {{
+        labels: order.map((o) => o.label),
+        datasets: [{{
+          data: order.map((o) => o.v),
+          backgroundColor: order.map((o) => (o.v >= 0 ? pos : neg)),
+          borderRadius: 4,
+          maxBarThickness: 16,
+        }}],
+      }},
+      options: {{
+        indexAxis: "y",
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        plugins: {{
+          legend: {{ display: false }},
+          tooltip: {{
+            callbacks: {{
+              label: (item) =>
+                `${{item.raw >= 0 ? "+" : "−"}}${{Math.abs(item.raw).toFixed(2)}}: networks with a ${{item.raw >= 0 ? "higher" : "lower"}} value lie further ${{k === X ? "right" : "up"}} on PC${{k + 1}}`,
+            }},
+          }},
+        }},
+        scales: {{
+          x: {{ min: -1, max: 1, grid: {{ color: border }}, ticks: {{ color: ink }}, title: {{ display: true, text: "correlation with the component (−1 … +1)", color: ink }} }},
+          y: {{ grid: {{ display: false }}, ticks: {{ color: primary, autoSkip: false }} }},
+        }},
+      }},
+    }});
+    lbox.querySelector("[data-export]").addEventListener("click", () => exportPng(lchart, ltitle));
+    charts.push(lchart);
+  }}
+
+  // --- explained variation per component
+  const vbox = addBox(container, X === Y);
+  const vtitle = "How much of the variation each component captures";
+  const vcanvas = simpleFrame(vbox, vtitle, 260);
+  let cum = 0;
+  const cumulative = pca.shares.slice(0, shown).map((v) => (cum += v));
+  const vchart = new Chart(vcanvas, {{
+    type: "bar",
+    data: {{
+      labels: pca.shares.slice(0, shown).map((_, j) => `PC${{j + 1}}`),
+      datasets: [{{
+        data: pca.shares.slice(0, shown).map((v) => 100 * v),
+        backgroundColor: pca.shares.slice(0, shown).map((_, j) => (j === X || j === Y ? cssVar("--ver-1") : withAlpha(cssVar("--ver-1"), 0.45))),
+        borderRadius: 4,
+        maxBarThickness: 36,
+      }}],
+    }},
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          callbacks: {{
+            label: (item) => `${{item.raw.toFixed(1)}}% of the variation · PC1–PC${{item.dataIndex + 1}} together ${{(100 * cumulative[item.dataIndex]).toFixed(1)}}%`,
+          }},
+        }},
+      }},
+      scales: {{
+        x: {{ grid: {{ display: false }}, ticks: {{ color: ink }} }},
+        y: {{ beginAtZero: true, grid: {{ color: border }}, ticks: {{ color: ink, callback: (v) => `${{v}}%` }}, title: {{ display: true, text: "share of the variation", color: ink }} }},
+      }},
+    }},
+  }});
+  vbox.querySelector("[data-export]").addEventListener("click", () => exportPng(vchart, vtitle));
+  charts.push(vchart);
+
+  // --- note
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  const parts = [
+    `${{labels.length}} networks, ${{pca.features.length}} properties (log where marked; each standardised to mean 0 and standard deviation 1).`,
+    `PC${{X + 1}} and PC${{Y + 1}} together capture ${{(100 * (pca.shares[X] + (X === Y ? 0 : pca.shares[Y]))).toFixed(1)}}% of the variation.`,
+    "Undirected networks count as reciprocity 1 and largest strong component share = largest component share.",
+  ];
+  if (pca.imputed.length) parts.push(`Missing values set to the property's median: ${{pca.imputed.map(([l, c]) => `${{l}} (${{c}})`).join(", ")}}.`);
+  if (pca.dropped.length) parts.push(`Left out (the same value for all these networks): ${{pca.dropped.join(", ")}}.`);
+  if (colorer.continuous) {{
+    const ok = labels.filter((l) => colorer.value(l) != null);
+    if (ok.length >= 3) {{
+      const rho = (k) => spearman(ok.map((l) => pca.scores[row.get(l)][k]), ok.map((l) => colorer.value(l))).toFixed(2);
+      parts.push(`Spearman ρ of ${{colorer.name}} with PC${{X + 1}}: ${{rho(X)}}${{X === Y ? "" : `, with PC${{Y + 1}}: ${{rho(Y)}}`}} (±1: strong monotone relation, 0: none).`);
+    }}
+  }}
+  if (pcaState.arrows) parts.push("Arrows: the 8 properties with the largest loadings on these two components (scaled to the plot).");
+  note.textContent = parts.join(" ");
+  container.appendChild(note);
+}}
+
 function addBox(container, wide) {{
   const box = document.createElement("div");
   box.className = wide ? "chart-box wide" : "chart-box";
@@ -4835,7 +5566,7 @@ function addBox(container, wide) {{
 }}
 
 function renderCharts() {{
-  const containers = ["charts", "compare-charts", "dumbbell-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts"]
+  const containers = ["charts", "compare-charts", "dumbbell-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts", "pca-charts"]
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
@@ -4893,6 +5624,7 @@ function renderCharts() {{
     renderVarMap();
     renderNoiseCharts(keep);
   }}
+  renderPca();
 }}
 
 if (window.ChartZoom) Chart.register(window.ChartZoom);
@@ -4910,7 +5642,7 @@ document.addEventListener("keydown", (e) => {{
     }});
     return;
   }}
-  // Not zoomed (or in a dropdown): end the maps' carried-over highlight.
+  // Not zoomed (or in a dropdown): end the carried-over highlight.
   clearCarry();
 }});
 
@@ -4924,10 +5656,12 @@ document.getElementById("theme-toggle").addEventListener("click", () => {{
 
 renderFilter();
 renderDirectionFilter();
+renderDuplicateFilter();
 renderSearch();
 renderSizeFilter();
 renderSortControls();
 renderWinControls();
+renderPcaControls();
 applyFilter();
 
 // Chart sections: one at a time from the "Show" list, or all of them.
@@ -4939,7 +5673,12 @@ function applyView() {{
   // Charts built while their section was hidden have no size yet.
   charts.forEach((c) => c.resize());
 }}
-document.getElementById("view-select").addEventListener("change", applyView);
+document.getElementById("view-select").addEventListener("change", () => {{
+  const leaving = [...document.querySelectorAll("section.view")].filter((sec) => !sec.hidden);
+  const changed = carryFromCharts(charts.filter((c) => leaving.some((sec) => sec.contains(c.canvas))));
+  applyView();
+  if (changed) applyFilter();
+}});
 applyView();
 </script>
 </body>
