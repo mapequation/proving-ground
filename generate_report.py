@@ -15,6 +15,10 @@ With --runs (one or more per-run CSVs from run_benchmarks_cluster.py
 codelength and module count of every run per network, a map of variability
 against network properties, and runtime/memory noise and the warmup effect
 against network size.
+
+With --reliability (var30_reliability.csv from spread_30runs.py, next to
+--runs) the report gets a "How reliable is the spread?" view: the spread of
+three independent sets of 10 runs and of all 30 runs per network.
 """
 
 from __future__ import annotations
@@ -55,7 +59,15 @@ FEATURE_LABELS = {
     "largest_component_share": "Largest component share",
     "largest_scc_share": "Largest strong component share",
     "dangling_share": "Dangling node share",
-    "dangling_flow": "Flow on dangling nodes",
+    "dangling_flow": "Dangling flow",
+    "degree_std": "Degree standard deviation σₖ",
+    "leaf_share": "Leaf share (one neighbour)",
+    "twin_share": "Twin share (same neighbours)",
+    "mixing_time": "Mixing time τ",
+    "hashimoto_radius": "Hashimoto radius λₕ",
+    "degree_entropy": "Degree entropy (bits)",
+    "degree_gini": "Degree Gini coefficient",
+    "degree_skewness": "Degree skewness",
     "degree_assortativity": "Degree assortativity",
     "transitivity": "Transitivity (global clustering)",
     "avg_local_clustering": "Average local clustering",
@@ -177,15 +189,89 @@ PROP_HELP = {
         ],
     },
     "dangling_flow": {
-        "title": "Flow on dangling nodes",
+        "title": "Dangling flow",
         "formula": "F = Σ over dangling i of pᵢ\npᵢ: PageRank with teleportation 0.15 (Infomap's directed default)",
         "lines": [
-            "Share of the random walker's time spent on dangling nodes. Unlike the dangling node share, it weights them "
+            "Share of Infomap's flow on dangling nodes, i.e. of the random walker's time spent on them. Unlike the dangling node share, it weights them "
             "by how often they are visited: many rarely visited dead ends give a small F.",
             "Walker: follows a random outgoing link with probability 0.85, jumps to a uniformly random node with 0.15, "
             "and always jumps from a dangling node. Per step it jumps at random with probability 0.15 + 0.85 × F; "
             "a high F means much of the flow is random jumps rather than link structure.",
             "Directed networks; 0 for undirected ones. " + AS_BENCHMARKED,
+        ],
+    },
+    "degree_std": {
+        "title": "Degree standard deviation σₖ",
+        "formula": "σₖ = √( Σᵢ (kᵢ − ⟨k⟩)² / n )\nkᵢ: total degree (in + out for directed)",
+        "lines": [
+            "How much the degrees differ between nodes, in links. Example: degrees 1, 1, 2, 4 have ⟨k⟩ = 2 and σₖ ≈ 1.22.",
+            "Same degree as the average degree; netzschleuder's σₖ (equal to its values for networks we did not change).",
+            AS_BENCHMARKED,
+        ],
+    },
+    "leaf_share": {
+        "title": "Leaf share",
+        "formula": "(nodes with exactly one neighbour) / n",
+        "lines": [
+            "Leaves hang on a single node. Link directions are ignored, multi-links merged, self-loops dropped.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "twin_share": {
+        "title": "Twin share",
+        "formula": "(nodes whose set of neighbours equals another node's) / n",
+        "lines": [
+            "Twins are interchangeable for Infomap: e.g. two leaves on the same hub, or two people in exactly the same groups. "
+            "Many twins can mean many equally good partitions.",
+            "Link directions are ignored, multi-links merged, self-loops dropped. " + AS_BENCHMARKED,
+        ],
+    },
+    "mixing_time": {
+        "title": "Mixing time τ",
+        "formula": "τ = −1 / ln|λ₂|\nλ₂: second-largest eigenvalue of the random walk's transition matrix D⁻¹W",
+        "lines": [
+            "Roughly how many steps a random walker needs to forget where it started. Large τ: the network has "
+            "bottlenecks (parts joined by few links), so the walker stays long in one part.",
+            "In the largest component, link directions ignored; for directed networks W = A + Aᵀ (a mutual pair counts twice). "
+            "Netzschleuder's definition; matches its values.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "hashimoto_radius": {
+        "title": "Hashimoto radius λₕ",
+        "formula": "λₕ = largest |eigenvalue| of the non-backtracking matrix B\nB: walks along links that never step straight back",
+        "lines": [
+            "Grows with how fast the number of non-backtracking paths grows: high for dense, hub-rich networks, "
+            "1 or below for tree-like ones. It sets the detectability limit of communities in sparse networks.",
+            "Link directions ignored, multi-links merged, self-loops dropped (Ihara–Bass form). Netzschleuder's definition; matches its values.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "degree_entropy": {
+        "title": "Degree entropy",
+        "formula": "H = −Σₖ P(k) log₂ P(k)\nP(k): share of nodes with degree k (total degree)",
+        "lines": [
+            "How varied the degrees are, in bits: 0 when every node has the same degree; higher when nodes spread over "
+            "many different degrees. Example: one node of degree 4 and four of degree 1 give H ≈ 0.72.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "degree_gini": {
+        "title": "Degree Gini coefficient",
+        "formula": "G = Σᵢ Σⱼ |kᵢ − kⱼ| / (2 n² ⟨k⟩)",
+        "lines": [
+            "How unequally the links are shared among the nodes, as for incomes: 0 = every node has the same degree, "
+            "close to 1 = a few nodes hold almost all links. Example: degrees 4, 1, 1, 1, 1 give G = 0.3.",
+            AS_BENCHMARKED,
+        ],
+    },
+    "degree_skewness": {
+        "title": "Degree skewness",
+        "formula": "γ = Σᵢ (kᵢ − ⟨k⟩)³ / (n σₖ³)",
+        "lines": [
+            "Whether the degrees have a long tail on one side: 0 = symmetric, large and positive = most nodes have few "
+            "links and a few hubs have very many. Example: degrees 4, 1, 1, 1, 1 give γ = 1.5.",
+            AS_BENCHMARKED,
         ],
     },
     "degree_assortativity": {
@@ -244,7 +330,8 @@ PROP_HELP = {
 }
 # Network properties of the PCA view, in this order: [axis key, transform,
 # fill]. transform: "log" (log10, for sizes spanning orders of magnitude),
-# "log1p" (log10(1 + v), for counts that can be 0) or "none" (shares and
+# "log1p" (log10(1 + v), for counts that can be 0), "asinh" (like a log for
+# large values, but allows 0 and negatives: skewness) or "none" (shares and
 # coefficients). fill: the value an undirected network gets for a
 # directed-only property -- a number, or the column whose value it takes
 # (every link of an undirected network is mutual; its strong components are
@@ -269,6 +356,14 @@ PCA_FEATURES = [
     ["feat:max_kcore", "log", None],
     ["feat:diameter_lower_bound", "log", None],
     ["feat:avg_path_length_sampled", "log", None],
+    ["feat:degree_std", "log1p", None],
+    ["feat:degree_entropy", "none", None],
+    ["feat:degree_gini", "none", None],
+    ["feat:degree_skewness", "asinh", None],
+    ["feat:leaf_share", "none", None],
+    ["feat:twin_share", "none", None],
+    ["feat:mixing_time", "log", None],
+    ["feat:hashimoto_radius", "log", None],
 ]
 
 # The same network under two names (found by comparing nodes, edges and every
@@ -576,6 +671,31 @@ def add_partition_similarity(var: dict, ami_rows: list[dict], ami_run_rows: list
     return matched
 
 
+def add_reliability(var: dict, rel_rows: list[dict]) -> int:
+    """Spread of three sets of 10 runs and of all 30 runs (spread_30runs.py)
+    into var["stats"][label]["rel"]. Returns the networks matched."""
+    if not var:
+        return 0
+    flag = {"True": True, "False": False}
+    matched = 0
+    for r in rel_rows:
+        st = var["stats"].get(f"{r['source']}/{r['dataset']}")
+        if st is None or to_number(r.get("spread_30")) is None:
+            continue
+        st["rel"] = {
+            "a": to_number(r["spread_1_10"]),
+            "b": to_number(r["spread_11_20"]),
+            "c": to_number(r["spread_21_30"]),
+            "s30": to_number(r["spread_30"]),
+            "distinct30": to_number(r["distinct_codelengths_30"]),
+            "cl": flag.get(r.get("reproduced_codelength", "")),
+            "part": flag.get(r.get("reproduced_partition", "")),
+        }
+        matched += 1
+    var["hasRel"] = matched > 0
+    return matched
+
+
 def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
     metrics_json = json.dumps([{"key": key, "title": title} for key, title in METRICS])
     present = set(chart_data.get("datasets") or [])
@@ -608,7 +728,19 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
         var_options = """
           <option value="runs">Run-to-run variability</option>
           <option value="runmap">What makes runs vary</option>
-          <option value="noise">Runtime and memory noise</option>"""
+          <option value="noise">Runtime and memory noise</option>""" + ("""
+          <option value="reliability">How reliable is the spread?</option>""" if var.get("hasRel") else "")
+        rel_section = f"""
+
+      <section class="view" data-view="reliability">
+        <h2 class="section-title">How reliable is the spread? <span class="section-note">Infomap {var['version']},
+          30 more runs per network</span></h2>
+        <p class="pca-intro">The spread of a network (how much worse its worst run is than its best, in %) comes from
+          only {var['expected']} runs. To see how much that number changes by chance, every network was run 30 times
+          more. Runs 1–10 used the same seeds as before (a check that the results repeat exactly); runs 11–30 are new.
+          So there are <b>three independent sets of 10 runs</b> (1–10, 11–20, 21–30) per network, and all 30 together.</p>
+        <div id="rel-charts" class="chart-grid"></div>
+      </section>""" if var.get("hasRel") else ""
         var_sections = f"""
       <section class="view" data-view="runs">
         <div class="section-head">
@@ -651,7 +783,7 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
           <button type="button" class="prop-help" data-for="noise-axis">?</button>
         </div>
         <div id="noise-charts" class="chart-grid"></div>
-      </section>"""
+      </section>{rel_section}"""
 
     return f"""<!doctype html>
 <html lang="en">
@@ -1045,6 +1177,10 @@ def render_html(rows: list[dict], chart_data: dict, csv_name: str) -> str:
   .win-swatch {{ width: 0.8rem; height: 0.8rem; border-radius: 50%; flex: none; }}
   .win-note {{ grid-column: 1 / -1; margin: 0.2rem 0 0; font-size: 0.78rem; color: var(--text-secondary); text-align: center; }}
   .win-note-shared {{ margin: 0; }}
+  .rel-summary {{ grid-column: 1 / -1; font-size: 0.9rem; color: var(--text-secondary); max-width: 60rem; }}
+  .rel-summary ul {{ margin: 0 0 0.4rem; padding-left: 1.2rem; }}
+  .rel-summary li {{ margin: 0.2rem 0; }}
+  .rel-summary b {{ color: var(--text-primary); }}
   .summary {{
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
@@ -1355,6 +1491,21 @@ if (VAR.hasAmi) {{
     ["ami_min", "Partition similarity, least similar pair of runs (min AMI)", (s) => s.ami_min],
     ["ami_to_best", "Partition similarity to the best run (mean AMI)", (s) => s.ami_to_best],
     ["partitions", "Different partitions among the runs", (s) => s.partitions],
+  );
+}}
+
+// Spread of 30 runs and its reliability, only with --reliability.
+if (VAR.hasRel) {{
+  VAR_QUANTITIES.push(
+    ["spread30", "Codelength spread, all 30 runs (%)", (s) => s.rel?.s30],
+    ["setfold", "Spread: largest ÷ smallest of three sets of 10 runs", (s) => {{
+      const r = s.rel;
+      if (!r || r.a == null || r.b == null || r.c == null) return null;
+      const hi = Math.max(r.a, r.b, r.c);
+      const lo = Math.min(r.a, r.b, r.c);
+      return hi > 0 && lo > 0 ? hi / lo : null;
+    }}],
+    ["ratio30", "Spread: 30 runs ÷ runs 1–10", (s) => (s.rel?.a > 0 ? s.rel.s30 / s.rel.a : null)],
   );
 }}
 
@@ -4367,6 +4518,251 @@ function renderNoiseCharts(keep) {{
   container.appendChild(note);
 }}
 
+// ------------------------------------------- how reliable is the spread?
+
+// Only with --reliability (spread_30runs.py): every network was run 30 more
+// times; runs 1-10 repeat the 10-run experiment with the same seeds, so
+// runs 1-10, 11-20 and 21-30 are three independent sets of 10 runs.
+// rel: a/b/c = spread of runs 1-10 / 11-20 / 21-30, s30 = all 30 (in %),
+// cl/part = runs 1-10 gave the same codelengths / top-level partitions.
+function relOf(label) {{
+  return varStats(label)?.rel || null;
+}}
+
+function relPct(v) {{
+  return v == null || !Number.isFinite(v) ? "–" : `${{+v.toPrecision(3)}}`;
+}}
+
+// Largest ÷ smallest of the three set spreads (Infinity: one set at 0 while
+// another is not; null: all three at 0).
+function relSetFold(r) {{
+  if (r.a == null || r.b == null || r.c == null) return null;
+  const hi = Math.max(r.a, r.b, r.c);
+  const lo = Math.min(r.a, r.b, r.c);
+  return hi > 0 ? (lo > 0 ? hi / lo : Infinity) : null;
+}}
+
+// Plain-language summary over the networks that match the filters.
+function relSummary(rows) {{
+  const items = [];
+  const cl = rows.filter((r) => r.rel.cl != null);
+  const part = rows.filter((r) => r.rel.part != null);
+  if (cl.length) {{
+    items.push(`<b>Same seed, same result.</b> Runs 1–10 gave the same codelengths as in the 10-run experiment in
+      <b>${{cl.filter((r) => r.rel.cl).length}} of ${{cl.length}}</b> networks${{part.length ? `, and the same top-level
+      partitions in <b>${{part.filter((r) => r.rel.part).length}} of ${{part.length}}</b>` : ""}}, although some ran on
+      another CPU type.`);
+  }}
+  const sets = rows.filter((r) => r.rel.a != null && r.rel.b != null && r.rel.c != null);
+  if (sets.length >= 3) {{
+    const rho = (p, q) => spearman(sets.map((r) => r.rel[p]), sets.map((r) => r.rel[q]));
+    const folds = sets.map((r) => relSetFold(r.rel)).filter((f) => f != null);
+    const finite = folds.filter(Number.isFinite);
+    items.push(`<b>Ranking: reliable.</b> The three sets of 10 runs order the networks almost the same way
+      (Spearman ρ ${{rho("a", "b").toFixed(2)}}, ${{rho("a", "c").toFixed(2)}}, ${{rho("b", "c").toFixed(2)}}).`);
+    if (finite.length) {{
+      items.push(`<b>Exact value: rough.</b> For a typical network the largest of its three set spreads is
+        <b>${{median(finite).toFixed(2)}}×</b> the smallest; more than 2× in ${{folds.filter((f) => f > 2).length}} of
+        ${{folds.length}} networks${{folds.length > finite.length ? ` (one set at 0 while another is not in
+        ${{folds.length - finite.length}})` : ""}}. ${{sets.length - folds.length}} networks gave the same codelength in all
+        30 runs.`);
+    }}
+  }}
+  const both = rows.filter((r) => r.rel.a != null && r.rel.s30 != null);
+  const ratios = both.filter((r) => r.rel.a > 0).map((r) => r.rel.s30 / r.rel.a);
+  if (ratios.length) {{
+    const hidden = both.filter((r) => r.rel.a === 0 && r.rel.s30 > 0).length;
+    items.push(`<b>10 runs underestimate a little.</b> The spread of all 30 runs is typically
+      <b>${{median(ratios).toFixed(2)}}×</b> the spread of runs 1–10 (more runs, more chance of an extreme run); more
+      than 2× in ${{ratios.filter((x) => x > 2).length}} of ${{ratios.length}}. Networks with no spread in runs 1–10 but
+      some in 30 runs: ${{hidden}}.`);
+  }}
+  const top = Math.min(30, Math.floor(both.length / 4));
+  if (top >= 5) {{
+    const names = (key) => new Set([...both].sort((p, q) => q.rel[key] - p.rel[key]).slice(0, top).map((r) => r.label));
+    const t10 = names("a");
+    const t30 = names("s30");
+    items.push(`<b>Top ${{top}} by spread:</b> ${{[...t10].filter((l) => t30.has(l)).length}} of the top ${{top}} by runs
+      1–10 are also in the top ${{top}} by all 30 runs.`);
+  }}
+  return `<ul>${{items.map((t) => `<li>${{t}}</li>`).join("")}}</ul>`;
+}}
+
+// Scatter of two spreads of the same networks on equal symlog axes, with
+// lines for "equal", "2×" and "½×". spec: key, title, x(rel), y(rel),
+// xLabel, yLabel, columns (table).
+function buildPairScatter(box, spec, rows) {{
+  const {{ ink, border, surface }} = palette();
+  const canvas = chartFrame(box, spec.title, null);
+  const points = [];
+  for (const r of rows) {{
+    const rx = spec.x(r.rel);
+    const ry = spec.y(r.rel);
+    if (rx == null || ry == null || !Number.isFinite(rx) || !Number.isFinite(ry)) continue;
+    points.push({{ label: r.label, i: r.i, rel: r.rel, rx, ry }});
+  }}
+  const c = symlogConstant(points.flatMap((p) => [p.rx, p.ry]));
+  for (const p of points) {{
+    p.x = symlog(p.rx, c);
+    p.y = symlog(p.ry, c);
+  }}
+  carriedLast(points);
+  const hi = Math.max(symlog(10 * c, c), ...points.map((p) => Math.max(p.x, p.y))) * 1.04;
+  const lo = -0.03 * hi;
+
+  // y = k·x for k = 1, 2, ½ (curved in symlog space near 0, so sampled).
+  const guides = {{
+    id: "relGuides",
+    beforeDatasetsDraw(chart) {{
+      const {{ ctx, chartArea: area, scales: {{ x, y }} }} = chart;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(area.left, area.top, area.width, area.height);
+      ctx.clip();
+      ctx.font = "11px sans-serif";
+      for (const [k, text, dash] of [[1, "equal", []], [2, "2×", [5, 4]], [0.5, "½×", [5, 4]]]) {{
+        ctx.strokeStyle = withAlpha(ink, k === 1 ? 0.8 : 0.5);
+        ctx.lineWidth = 1;
+        ctx.setLineDash(dash);
+        ctx.beginPath();
+        // Label at 85 % of the width, or where the line leaves the plot.
+        let started = false;
+        let at = null;
+        for (let s = 0; s <= 200; s++) {{
+          const t = x.min + ((x.max - x.min) * s) / 200;
+          const v = symexp(t, c);
+          if (v < 0) continue;
+          const px = x.getPixelForValue(t);
+          const py = y.getPixelForValue(symlog(k * v, c));
+          if (started) ctx.lineTo(px, py);
+          else ctx.moveTo(px, py);
+          started = true;
+          if (s <= 170 && py >= area.top + 12 && py <= area.bottom && px <= area.right) at = [px, py];
+        }}
+        ctx.stroke();
+        ctx.setLineDash([]);
+        if (at) {{
+          if (k < 1) haloText(ctx, text, at[0] + 6, at[1] + 12, "left", ink);
+          else haloText(ctx, text, at[0] - 6, at[1] - 4, "right", ink);
+        }}
+      }}
+      ctx.restore();
+    }},
+  }};
+  const axis = (title) => ({{
+    ...symlogAxis(c),
+    min: lo,
+    max: hi,
+    grid: {{ color: border }},
+    title: {{ display: true, text: `${{title}} (symlog)`, color: ink }},
+  }});
+  const styling = pointStyling((ctx) => (ctx.raw?.label ? {{ label: ctx.raw.label, incomplete: false }} : null));
+  const chart = new Chart(canvas, {{
+    type: "scatter",
+    data: {{ datasets: [{{ label: "networks", data: points, ...styling }}] }},
+    plugins: [guides],
+    options: {{
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: false,
+      interaction: {{ mode: "nearest", intersect: false }},
+      plugins: {{
+        legend: {{ display: false }},
+        tooltip: {{
+          callbacks: {{
+            title: (items) => (items.length ? items[0].raw.label : ""),
+            afterTitle: (items) => {{
+              if (!items.length) return "";
+              const info = CHART_DATA.info[items[0].raw.label];
+              return `${{formatCount(info.nodes)}} nodes · ${{formatCount(info.edges)}} edges · ${{info.directed ? "directed" : "undirected"}}`;
+            }},
+            label: (item) => {{
+              const p = item.raw;
+              const r = p.rel;
+              return [
+                `${{spec.xLabel}}: ${{relPct(p.rx)}}`,
+                `${{spec.yLabel}}: ${{relPct(p.ry)}}`,
+                `sets of 10 runs: ${{relPct(r.a)}} / ${{relPct(r.b)}} / ${{relPct(r.c)}} % · all 30: ${{relPct(r.s30)}} %`,
+              ];
+            }},
+            labelColor: (item) => ({{ borderColor: surface, backgroundColor: sourceColor(sourceOf(item.raw.label)) }}),
+          }},
+        }},
+        zoom: zoomOptions(),
+      }},
+      scales: {{ x: axis(spec.xLabel), y: axis(spec.yLabel) }},
+    }},
+  }});
+  const labelAt = (e) => {{
+    const hit = chart.getElementsAtEventForMode(e, "nearest", {{ intersect: false }}, false);
+    return hit.length ? points[hit[0].index].label : null;
+  }};
+  chart.$table = {{
+    key: spec.key,
+    title: spec.title,
+    columns: spec.columns,
+    rows: () => {{
+      const {{ x, y }} = chart.scales;
+      return points
+        .filter((p) => p.x >= x.min && p.x <= x.max && p.y >= y.min && p.y <= y.max)
+        .map((p) => ({{ label: p.label, i: p.i }}));
+    }},
+  }};
+  attachInteractions(chart, box, spec.title, labelAt, null);
+}}
+
+function renderReliability(keep) {{
+  const container = document.getElementById("rel-charts");
+  if (!container) return;
+  const rows = keep.filter(([label]) => relOf(label)).map(([label, i]) => ({{ label, i, rel: relOf(label) }}));
+  if (!rows.length) {{
+    container.innerHTML = '<p class="empty">No network with 30-run results matches the current filters.</p>';
+    return;
+  }}
+  const summary = document.createElement("div");
+  summary.className = "rel-summary";
+  summary.innerHTML = relSummary(rows);
+  container.appendChild(summary);
+
+  const rel = (key) => (r) => relOf(r.label)?.[key];
+  const columns = [
+    {{ label: "Spread, runs 1–10 (%)", get: rel("a") }},
+    {{ label: "Spread, runs 11–20 (%)", get: rel("b") }},
+    {{ label: "Spread, runs 21–30 (%)", get: rel("c") }},
+    {{ label: "Spread, all 30 runs (%)", get: rel("s30") }},
+    {{ label: "Largest ÷ smallest of the three sets", get: (r) => relSetFold(relOf(r.label)) }},
+    {{ label: "30 runs ÷ runs 1–10", get: (r) => (relOf(r.label)?.a > 0 ? relOf(r.label).s30 / relOf(r.label).a : null) }},
+    {{ label: "Different codelengths in 30 runs", get: rel("distinct30") }},
+    {{ label: "Runs 1–10 reproduced (codelength)", get: (r) => (relOf(r.label)?.cl == null ? null : relOf(r.label).cl ? "yes" : "no") }},
+    {{ label: "Runs 1–10 reproduced (partition)", get: (r) => (relOf(r.label)?.part == null ? null : relOf(r.label).part ? "yes" : "no") }},
+  ];
+  buildPairScatter(addBox(container, false), {{
+    key: "rel:sets",
+    title: "Same network, two independent sets of 10 runs",
+    x: (r) => r.a,
+    y: (r) => r.b,
+    xLabel: "Spread, runs 1–10 (%)",
+    yLabel: "Spread, runs 11–20 (%)",
+    columns,
+  }}, rows);
+  buildPairScatter(addBox(container, false), {{
+    key: "rel:30",
+    title: "10 runs against 30 runs",
+    x: (r) => r.a,
+    y: (r) => r.s30,
+    xLabel: "Spread, runs 1–10 (%)",
+    yLabel: "Spread, all 30 runs (%)",
+    columns,
+  }}, rows);
+  const note = document.createElement("p");
+  note.className = "win-note win-note-shared";
+  note.innerHTML = `Each point is a network, colour = source. Spread = (worst − best codelength) ÷ best, in %.
+    Left: if 10 runs measured the spread exactly, every point would lie on the "equal" line; between the dashed lines
+    the two sets differ by less than 2×. Right: 30 runs can only find a larger or equal spread, so every point is on or
+    above the "equal" line. Symlog axes: linear near 0 (so networks with no spread are shown), logarithmic above.`;
+  container.appendChild(note);
+}}
+
 // ------------------------------------------- version comparison (dumbbell)
 
 // Symlog switch of the codelength dumbbell (off by default: linear axis).
@@ -5076,6 +5472,7 @@ function computePca(labels, feats) {{
       if (v == null) return null;
       if (f.transform === "log") return v > 0 ? Math.log10(v) : null;
       if (f.transform === "log1p") return v >= 0 ? Math.log10(1 + v) : null;
+      if (f.transform === "asinh") return Math.asinh(v);
       return v;
     }});
     const present = vals.filter((v) => v != null);
@@ -5265,7 +5662,7 @@ function renderPcaControls() {{
   for (const f of feats) {{
     const wrap = document.createElement("span");
     wrap.className = "pca-feature";
-    const how = f.transform === "log" ? " (log)" : f.transform === "log1p" ? " (log 1+x)" : "";
+    const how = f.transform === "log" ? " (log)" : f.transform === "log1p" ? " (log 1+x)" : f.transform === "asinh" ? " (asinh)" : "";
     wrap.innerHTML = `<label><input type="checkbox" value="${{f.key}}" ${{pcaState.features.has(f.key) ? "checked" : ""}} /> ${{f.label}}${{how}}</label>`;
     const key = propHelpKey(f.key);
     if (key) wrap.appendChild(propHelpButton(key));
@@ -5566,7 +5963,7 @@ function addBox(container, wide) {{
 }}
 
 function renderCharts() {{
-  const containers = ["charts", "compare-charts", "dumbbell-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts", "pca-charts"]
+  const containers = ["charts", "compare-charts", "dumbbell-charts", "scaling-charts", "winmap-charts", "runs-charts", "runmap-charts", "noise-charts", "rel-charts", "pca-charts"]
     .map((id) => document.getElementById(id))
     .filter(Boolean);
   if (!CHART_DATA.datasets || !CHART_DATA.datasets.length) return;
@@ -5623,6 +6020,7 @@ function renderCharts() {{
     renderRunCharts(keep);
     renderVarMap();
     renderNoiseCharts(keep);
+    renderReliability(keep);
   }}
   renderPca();
 }}
@@ -5695,6 +6093,8 @@ def main() -> None:
                         help="per-run CSV(s) from run_benchmarks_cluster.py --runs-output (run-to-run variability views)")
     parser.add_argument("--ami", type=Path,
                         help="var_ami.csv from partition_similarity.py (with --runs); its *_runs.csv next to it is read too")
+    parser.add_argument("--reliability", type=Path,
+                        help="var30_reliability.csv from spread_30runs.py (with --runs): 'How reliable is the spread?' view")
     args = parser.parse_args()
 
     if not args.csv_path.exists():
@@ -5721,6 +6121,11 @@ def main() -> None:
             if not path.exists():
                 sys.exit(f"{path} does not exist -- run partition_similarity.py first")
         ami_matched = add_partition_similarity(chart_data["variability"], load_rows(args.ami), load_rows(ami_runs_path))
+    rel_matched = None
+    if args.reliability:
+        if not args.reliability.exists():
+            sys.exit(f"{args.reliability} does not exist -- run spread_30runs.py first")
+        rel_matched = add_reliability(chart_data["variability"], load_rows(args.reliability))
     args.out_path.write_text(render_html(rows, chart_data, args.csv_path.name), encoding="utf-8")
     matched = len(chart_data["features"])
     extra = f", properties for {matched} of {len(chart_data['datasets'])} networks" if features is not None else ""
@@ -5730,6 +6135,8 @@ def main() -> None:
                   if var else ", no usable rows in the per-run CSV")
     if ami_matched is not None:
         extra += f", partition similarity (AMI) for {ami_matched} networks"
+    if rel_matched is not None:
+        extra += f", 30-run spread for {rel_matched} networks"
     print(f"Wrote {args.out_path} ({len(rows)} rows{extra})")
 
 
