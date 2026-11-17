@@ -13,8 +13,8 @@ the minimum with probability C(R-i, k-1) / C(R, k). The best of the R runs is
 only the best *seen*: with more runs the true optimum can be lower still, so
 the gaps are lower bounds for small R.
 
-    python best_of_k.py variability/var_runs_*.csv
-    python best_of_k.py variability/var_runs_*.csv --output variability/var_best_of_k.csv
+    python best_of_k.py variability/runs10/runs/var_runs_*.csv
+    python best_of_k.py variability/runs10/runs/var_runs_*.csv --output variability/runs10/analysis/var_best_of_k.csv
 """
 
 from __future__ import annotations

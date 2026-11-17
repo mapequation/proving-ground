@@ -39,3 +39,5 @@ variability/
 # Ignore OS-generated files
 .DS_Store
 Thumbs.db
+# Frozen snapshots of data, report and code (see archive/<date>/README.md)
+archive/
