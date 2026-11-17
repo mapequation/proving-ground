@@ -32,8 +32,8 @@ both put every node in one module, where the formula is 0/0); a one-module
 partition against any other has AMI 0. Only the top-level modules were saved,
 so finer levels of Infomap's hierarchy are not compared.
 
-    python partition_similarity.py variability/var_partitions
-    python partition_similarity.py variability/var_partitions --check 2000
+    python partition_similarity.py variability/runs10/partitions
+    python partition_similarity.py variability/runs10/partitions --check 2000
 """
 
 from __future__ import annotations
@@ -50,8 +50,8 @@ from pathlib import Path
 
 import numpy as np
 
-OUTPUT = Path("variability/var_ami.csv")
-RUNS_OUTPUT = Path("variability/var_ami_runs.csv")
+OUTPUT = Path("variability/runs10/analysis/var_ami.csv")
+RUNS_OUTPUT = Path("variability/runs10/analysis/var_ami_runs.csv")
 COLUMNS = [
     "source", "dataset", "version", "nodes", "runs", "pairs",
     "distinct_partitions", "modules_min", "modules_max", "one_module_runs",
@@ -71,7 +71,9 @@ def read_partitions(path: Path) -> tuple[str, str, str, list[dict]]:
         runs = []
         for line in f:
             run, seed, codelength, modules = line.rstrip("\n").split("\t")
-            labels = np.array(modules.split(), dtype=np.int64)
+            # Older files hold the top module ("2"), newer ones the module
+            # path ("2:3"); only the top module is compared.
+            labels = np.array([m.split(":", 1)[0] for m in modules.split()], dtype=np.int64)
             runs.append({"run": int(run), "codelength": float(codelength), "labels": canonical(labels)})
     return source, dataset, version, runs
 

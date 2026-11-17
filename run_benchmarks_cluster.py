@@ -21,7 +21,8 @@ The local script run_benchmarks.py runs this same code with small defaults
 
 For run-to-run variability studies, --runs-output keeps one row per Infomap
 run (with optional --warmup runs, marked and excluded from the statistics),
-and --save-partitions keeps each run's top-level partition.
+and --save-partitions keeps each run's full module path of every node
+(e.g. 2:3 = sub-module 3 of top module 2).
 
 Typical use (one cluster job per source)::
 
@@ -200,8 +201,8 @@ class TrialOutcome:
     levels: int | None = None
     relative_savings_pct: float | None = None
     infomap_time_s: float | None = None
-    # Top-level module of node 0..n-1 (only when partitions are saved).
-    partition: list[int] | None = None
+    # Module path of node 0..n-1, e.g. "2:3" (only when partitions are saved).
+    partition: list[str] | None = None
     peak_ram_source: str | None = None
     started_at: str | None = None
 
@@ -476,18 +477,26 @@ def best_trial_columns(successful: list[TrialOutcome]) -> dict:
     }
 
 
-def read_partition(clu_path: Path, nodes: int) -> list[int]:
-    """Top-level module of every node 0..nodes-1 from an Infomap .clu file
-    ("node_id module flow" lines, ordered by flow); -1 if a node is missing."""
-    modules = [-1] * nodes
-    with open(clu_path, encoding="utf-8", errors="ignore") as f:
+def read_partition(tree_path: Path, nodes: int) -> list[str]:
+    """Module path of every node 0..nodes-1 from an Infomap .tree file.
+
+    A .tree line is "path flow "name" node_id", e.g. "2:3:7 0.01 "17" 17":
+    node 17 is the 7th node of sub-module 3 of top module 2. The last part
+    is only the node's rank inside its module (it changes between runs that
+    find the same modules), so it is dropped: node 17 gets "2:3". The top
+    module is the part before the first ":". "-1" if a node is missing."""
+    paths = ["-1"] * nodes
+    with open(tree_path, encoding="utf-8", errors="ignore") as f:
         for line in f:
             if not line.strip() or line.startswith("#"):
                 continue
-            node, module = line.split()[:2]
-            if 0 <= int(node) < nodes:
-                modules[int(node)] = int(module)
-    return modules
+            if line.startswith("*"):  # a section after the nodes (not in plain .tree)
+                break
+            fields = line.split()
+            node = int(fields[-1])  # last: names may contain spaces
+            if 0 <= node < nodes:
+                paths[node] = fields[0].rsplit(":", 1)[0]
+    return paths
 
 
 def poll_interval(elapsed: float) -> float:
@@ -519,8 +528,8 @@ def run_trial(
         args.append("--directed")
     args += extra_args or []
     if want_partition:
-        # --clu alone would suppress the .tree file the header is read from.
-        args += ["--clu", "--tree"]
+        # The .tree file holds the header and every node's module path.
+        args += ["--tree"]
 
     # stderr goes to a file rather than a pipe: an unread pipe that fills up
     # would block Infomap forever.
@@ -597,15 +606,13 @@ def run_trial(
         return TrialOutcome(runtime_s=runtime_s, error=f"exit {returncode}: {stderr.strip()[:300]}", **stamp)
 
     tree_path = out_dir / f"{dataset.network_path.stem}.tree"
-    clu_path = out_dir / f"{dataset.network_path.stem}.clu"
     try:
         header = parse_tree_header(tree_path)
-        partition = read_partition(clu_path, dataset.nodes) if want_partition else None
+        partition = read_partition(tree_path, dataset.nodes) if want_partition else None
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         return TrialOutcome(runtime_s=runtime_s, error=str(exc), **stamp)
     finally:
         tree_path.unlink(missing_ok=True)
-        clu_path.unlink(missing_ok=True)
 
     return TrialOutcome(runtime_s=runtime_s, peak_rss_mb=peak_rss_mb, partition=partition, **header, **stamp)
 
@@ -684,7 +691,8 @@ class RunLog:
         path.parent.mkdir(parents=True, exist_ok=True)
         with gzip.open(path, "wt", encoding="utf-8") as f:
             f.write(f"# {dataset.source}/{dataset.name} v{version}: {dataset.nodes} nodes; "
-                    "run<TAB>seed<TAB>codelength<TAB>module of node 0 1 2 ...\n")
+                    "run<TAB>seed<TAB>codelength<TAB>module path of node 0 1 2 ... "
+                    "(top:sub:...; top module = part before the first ':')\n")
 
     def record(self, dataset, version, args_text, warmup, run, seed, outcome: TrialOutcome) -> None:
         if self.writer is not None:
@@ -719,7 +727,7 @@ class RunLog:
         if self.partition_dir is not None and not warmup and outcome.partition is not None:
             # Appending gives a multi-part gzip file, which gzip reads as one.
             with gzip.open(self.partition_path(dataset, version), "at", encoding="utf-8") as f:
-                modules = " ".join(map(str, outcome.partition))
+                modules = " ".join(outcome.partition)
                 f.write(f"{run}\t{seed}\t{outcome.codelength}\t{modules}\n")
 
     def close(self) -> None:
@@ -855,7 +863,7 @@ def parse_args() -> argparse.Namespace:
         "--save-partitions",
         type=Path,
         metavar="DIR",
-        help="keep each measured run's top-level partition: one gzip file per network and version",
+        help="keep each measured run's module path of every node: one gzip file per network and version",
     )
     parser.add_argument(
         "--infomap-args",
@@ -919,6 +927,8 @@ def main() -> None:
         total = 0
         for source_name in source_names:
             candidates = select_candidates(source_name, SOURCES[source_name], args)
+            if only_networks:
+                candidates = [d for d in candidates if f"{source_name}/{d.name}" in only_networks]
             print(f"\n=== {source_name}: {len(candidates)} networks ===")
             for dataset in candidates:
                 nodes = getattr(dataset, "nodes", None)
