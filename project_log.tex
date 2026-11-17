@@ -1,0 +1,37 @@
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath}
+\title{Infomap benchmark --- project log}
+\date{}
+\begin{document}
+\maketitle
+
+\subsection*{Log 1 --- 12 November 2026}
+\begin{itemize}
+  \item \textbf{30-run experiment.} Runs 1--10 reproduced the 10-run results
+        exactly (269/269 networks). The spread ranking is reliable
+        ($\rho \approx 0.92$ between sets of 10 runs), a single value varies
+        about $1.6\times$.
+  \item \textbf{Regression with 30-run spread.} $R^2$ rose only from $0.25$ to
+        $0.28$ (noise would allow $\approx 0.93$): properties explain little.
+  \item \textbf{New properties} $\sigma_k$, leaf and twin share, $\tau$,
+        $\lambda_h$ (match netzschleuder); cluster job running.
+  \item \textbf{Machine learning (scikit-learn), first test.} High spread
+        ($>1\%$) recognised well (ROC-AUC $\approx 0.85$); spread size hard to
+        predict ($R^2 \approx 0.17$). Size and density matter most.
+\end{itemize}
+
+\subsection*{Log 2 --- 12 November 2026}
+\begin{itemize}
+  \item \textbf{New properties computed} for all networks ($\tau$ missing only
+        for 2 heavily fragmented ones).
+  \item \textbf{Machine learning, full run} (24 properties, repeated 5-fold CV):
+        spread size $R^2 \approx 0.31$ (Lasso; flexible models no better), high
+        spread ($>1\%$) ROC-AUC $\approx 0.87$.
+  \item \textbf{Size dominates} (nodes, edges, density); next: leaf/twin share,
+        clustering, mixing time. Small, fast-mixing networks without hubs are
+        most at risk. About two thirds of the variation stays unexplained.
+\end{itemize}
+
+% New entries go above this line.
+\end{document}
