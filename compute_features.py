@@ -7,7 +7,8 @@ keyed by (source, dataset) exactly like the benchmark results, so the two can
 be joined -- e.g. by generate_report.py for the 2D comparison plot.
 
 Cheap properties are exact; the two path-based ones are approximations
-(see FEATURE_COLUMNS). Directed networks are analysed as directed where that
+(see FEATURE_COLUMNS). The two spectral ones (mixing time, Hashimoto radius)
+are exact eigenvalues, from ARPACK above DENSE_EIGEN_NODES nodes. Directed networks are analysed as directed where that
 matters (reciprocity, strong components, assortativity) and as undirected
 for clustering, cores and path lengths.
 
@@ -19,7 +20,8 @@ skipped) and writes each row as soon as it is computed.
     python compute_features.py --data-root Networks  # local test
     python compute_features.py --add-columns         # fill newer columns into the existing CSV
 
-Needs python-igraph (pip install igraph) and numpy.
+Needs python-igraph (pip install igraph), numpy and scipy (mixing time and
+Hashimoto radius; checked against netzschleuder's values).
 """
 
 from __future__ import annotations
@@ -80,6 +82,14 @@ FEATURE_COLUMNS = [
     "max_kcore",
     "diameter_lower_bound",     # double-sweep BFS in the largest component (undirected view)
     "avg_path_length_sampled",  # mean BFS distance from sampled start nodes (same component)
+    "degree_std",               # sigma_k: standard deviation of the total degree (population)
+    "leaf_share",               # share of nodes with exactly one neighbour (undirected view)
+    "twin_share",               # share of nodes whose neighbour set equals another node's (undirected view)
+    "mixing_time",              # tau = -1 / ln|lambda_2| of the random walk (netzschleuder's definition)
+    "hashimoto_radius",         # lambda_h: largest |eigenvalue| of the non-backtracking matrix
+    "degree_entropy",           # Shannon entropy of the degree distribution P(k), in bits
+    "degree_gini",              # Gini coefficient of the degrees (0 = all equal, -> 1 = one node has all links)
+    "degree_skewness",          # skewness of the degrees (> 0: a long tail of hubs)
     "path_samples",
     "compute_seconds",
     "errors",
@@ -135,8 +145,174 @@ def finite(value):
 
 # Teleportation probability of Infomap's random walker on directed networks.
 TELEPORTATION = 0.15
-# Columns that --add-columns can fill into an existing CSV (cheap to compute).
-ADDABLE_COLUMNS = ["dangling_share", "dangling_flow"]
+# Columns that --add-columns can fill into an existing CSV.
+ADDABLE_COLUMNS = ["dangling_share", "dangling_flow", "degree_std", "leaf_share", "twin_share",
+                   "mixing_time", "hashimoto_radius", "degree_entropy", "degree_gini", "degree_skewness"]
+# Up to this many nodes the eigenvalues are computed exactly (dense); above,
+# with ARPACK (scipy.sparse.linalg).
+DENSE_EIGEN_NODES = 1500
+# ARPACK restarts before a spectral measure is given up (left empty); about
+# 10 minutes for the largest networks.
+ARPACK_MAXITER = 1000
+
+
+def simple_undirected(g: ig.Graph, directed: bool) -> ig.Graph:
+    """Link directions ignored, multi-links merged, self-loops dropped."""
+    u = g.as_undirected(mode="collapse") if directed else g.copy()
+    u.simplify(multiple=True, loops=True)
+    return u
+
+
+def sparse_adjacency(g: ig.Graph):
+    """Symmetric scipy CSR adjacency of an undirected igraph graph (a link
+    listed twice counts twice)."""
+    from scipy import sparse
+    n = g.vcount()
+    e = np.asarray(g.get_edgelist(), dtype=np.int64).reshape(-1, 2)
+    rows = np.concatenate([e[:, 0], e[:, 1]])
+    cols = np.concatenate([e[:, 1], e[:, 0]])
+    return sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+
+
+def mixing_time(g: ig.Graph, directed: bool) -> float | str:
+    """Random-walk mixing time tau = -1 / ln|lambda_2|, as on netzschleuder.
+
+    lambda_2 is the second-largest (real) eigenvalue of the transition matrix
+    D^-1 W of the undirected view W, in the largest component (it is 1 when
+    the network falls apart). For directed networks W = A + A^T: a mutual
+    pair of links counts twice. Self-loops are dropped. Checked against
+    netzschleuder's mixing_time on 8 networks (7 undirected, 1 directed).
+    The eigenvalues of D^-1 W are those of the symmetric D^-1/2 W D^-1/2,
+    whose top eigenvector sqrt(d) is known, so lambda_2 is the top eigenvalue
+    after projecting that vector out.
+
+    Very slowly mixing networks (roads, chains: lambda_2 within 1e-4 of 1)
+    are where ARPACK fails to converge or lambda_2 rounds to 1. For those,
+    mu_2 = 1 - lambda_2 is found directly as the second-smallest eigenvalue
+    of the normalized Laplacian I - D^-1/2 W D^-1/2 (shift-invert), and
+    tau = -1 / ln(1 - mu_2) keeps its precision.
+    """
+    w = g.as_undirected(mode="each") if directed else g.copy()
+    w.simplify(multiple=False, loops=True)
+    w = w.connected_components().giant()
+    n = w.vcount()
+    if n < 3:
+        return ""
+    W = sparse_adjacency(w)
+    d = np.asarray(W.sum(axis=1)).ravel()
+    s = 1 / np.sqrt(d)
+    S = W.multiply(s[:, None]).multiply(s[None, :]).tocsr()
+    lam2 = None
+    if n <= DENSE_EIGEN_NODES:
+        lam2 = float(np.linalg.eigvalsh(S.toarray())[-2])
+    else:
+        from scipy.sparse.linalg import ArpackNoConvergence, LinearOperator, eigsh
+        v = np.sqrt(d) / np.linalg.norm(np.sqrt(d))
+        op = LinearOperator((n, n), matvec=lambda x: S @ x - v * (v @ x), dtype=float)
+        try:
+            lam2 = float(eigsh(op, k=1, which="LA", tol=1e-9, ncv=40, maxiter=ARPACK_MAXITER,
+                               return_eigenvectors=False)[0])
+        except ArpackNoConvergence:
+            lam2 = None
+    if lam2 is None or lam2 > 1 - 1e-4:
+        mu2 = laplacian_gap(S)
+        return -1 / np.log1p(-mu2) if 0 < mu2 < 1 else ""
+    lam2 = abs(lam2)
+    return -1 / np.log(lam2) if 0 < lam2 < 1 else ""
+
+
+def laplacian_gap(S) -> float:
+    """Second-smallest eigenvalue mu_2 of the normalized Laplacian I - S of a
+    connected graph (S = D^-1/2 W D^-1/2), by shift-invert just below 0."""
+    from scipy import sparse
+    from scipy.sparse.linalg import eigsh
+    L = (sparse.identity(S.shape[0], format="csc") - S).tocsc()
+    mu = np.sort(eigsh(L, k=2, sigma=-1e-9, which="LM", tol=1e-12, return_eigenvectors=False))
+    return float(mu[1])
+
+
+def hashimoto_radius(u: ig.Graph) -> float | str:
+    """Spectral radius lambda_h of the non-backtracking (Hashimoto) matrix of
+    the simple undirected view *u* (also for directed networks, as on
+    netzschleuder; checked on the same 8 networks).
+
+    Uses the Ihara-Bass form: the non-trivial eigenvalues of the 2m x 2m
+    Hashimoto matrix are those of the 2n x 2n matrix [[A, I - D], [I, 0]].
+    """
+    from scipy import sparse
+    n = u.vcount()
+    if n == 0 or u.ecount() == 0:
+        return ""
+    A = sparse_adjacency(u)
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    eye = sparse.identity(n, format="csr")
+    B = sparse.bmat([[A, eye - sparse.diags(deg)], [eye, None]], format="csr")
+    if n <= DENSE_EIGEN_NODES // 2:
+        return float(np.abs(np.linalg.eigvals(B.toarray())).max())
+    from scipy.sparse.linalg import eigs
+    return float(np.abs(eigs(B, k=1, which="LM", tol=1e-9, ncv=40, maxiter=ARPACK_MAXITER,
+                                  return_eigenvectors=False)).max())
+
+
+def degree_shape(g: ig.Graph) -> dict:
+    """Shape of the degree distribution (total degree, as avg_degree).
+
+    degree_entropy: H = -sum_k P(k) log2 P(k) over the distinct degrees k,
+    P(k) = share of nodes with degree k (0 when all degrees are equal).
+    degree_gini: mean absolute difference of two nodes' degrees / (2 <k>);
+    0 when all are equal, near 1 when one node holds almost all links.
+    degree_skewness: E[(k - <k>)^3] / sigma_k^3 (population); 0 for a
+    symmetric distribution, large and positive for a long tail of hubs.
+    """
+    k = np.asarray(g.degree(), dtype=float)
+    n = len(k)
+    if n == 0 or k.sum() == 0:
+        return {"degree_entropy": "", "degree_gini": "", "degree_skewness": ""}
+    _, counts = np.unique(k, return_counts=True)
+    prob = counts / n
+    ks = np.sort(k)
+    gini = 2 * np.sum(np.arange(1, n + 1) * ks) / (n * ks.sum()) - (n + 1) / n
+    sd = k.std()
+    return {
+        "degree_entropy": float(max(0.0, -np.sum(prob * np.log2(prob)))),
+        "degree_gini": float(gini),
+        "degree_skewness": float(np.mean((k - k.mean()) ** 3) / sd**3) if sd > 0 else 0.0,
+    }
+
+
+def structure_measures(g: ig.Graph, directed: bool, u: ig.Graph | None = None) -> dict:
+    """degree_std, leaf_share, twin_share, mixing_time and hashimoto_radius.
+
+    degree_std: population standard deviation of the total degree (in + out
+    for directed; the degree avg_degree averages), netzschleuder's sigma_k.
+    leaf_share: nodes with exactly one neighbour. twin_share: nodes that have
+    exactly the same neighbours as at least one other node (e.g. two leaves
+    on the same hub): Infomap cannot tell such nodes apart, so they allow
+    many equally good partitions. Both on the simple undirected view *u*.
+    A spectral measure that fails is left empty (the error is printed).
+    """
+    n = g.vcount()
+    if u is None:
+        u = simple_undirected(g, directed)
+    out = {"degree_std": float(np.asarray(g.degree(), dtype=float).std()) if n else ""}
+    udeg = np.asarray(u.degree())
+    out["leaf_share"] = float((udeg == 1).mean()) if n else ""
+    keys = [tuple(sorted(nb)) for nb in u.get_adjlist()]
+    counts: dict[tuple, int] = {}
+    for k in keys:
+        if k:
+            counts[k] = counts.get(k, 0) + 1
+    out["twin_share"] = sum(1 for k in keys if k and counts[k] > 1) / n if n else ""
+    for column, fn in (("mixing_time", lambda: mixing_time(g, directed)), ("hashimoto_radius", lambda: hashimoto_radius(u))):
+        started = time.perf_counter()
+        try:
+            out[column] = finite(fn())
+        except Exception as exc:
+            out[column] = ""
+            print(f"({column} failed: {exc!r})", end=" ")
+        if time.perf_counter() - started > 10:
+            print(f"({column} {time.perf_counter() - started:.0f} s)", end=" ")
+    return out
 
 
 def dangling_measures(g: ig.Graph, directed: bool) -> dict:
@@ -240,8 +416,9 @@ def compute(source_name: str, dataset, net: Path, meta: dict, path_seconds: floa
     row.update(dangling_measures(g, directed))
 
     # Clustering, cores and paths on the simple undirected view.
-    u = g.as_undirected(mode="collapse") if directed else g.copy()
-    u.simplify(multiple=True, loops=True)
+    u = simple_undirected(g, directed)
+    row.update(structure_measures(g, directed, u))
+    row.update(degree_shape(g))
     row.update(
         transitivity=finite(u.transitivity_undirected()),
         avg_local_clustering=finite(u.transitivity_avglocal_undirected(mode="zero")),
@@ -293,17 +470,28 @@ def add_columns(output: Path, data_root: Path, source_names: list[str], recomput
     if missing:
         sys.exit(f"{output} lacks columns that --add-columns cannot fill: {missing}")
 
-    todo = {
-        (r["source"], r["dataset"]): r for r in rows
-        if not r.get("errors") and r["source"] in source_names
-        and (recompute or any(r.get(c, "") == "" for c in ADDABLE_COLUMNS))
-    }
-    print(f"{len(rows)} rows in {output}; filling {', '.join(ADDABLE_COLUMNS)} for {len(todo)} of them")
+    # Only the groups of columns a row lacks are computed (all with *recompute*).
+    groups = [
+        (["dangling_share", "dangling_flow"], lambda g, d: dangling_measures(g, d)),
+        (["degree_std", "leaf_share", "twin_share", "mixing_time", "hashimoto_radius"], lambda g, d: structure_measures(g, d)),
+        (["degree_entropy", "degree_gini", "degree_skewness"], lambda g, d: degree_shape(g)),
+    ]
+    assert sorted(c for cols, _ in groups for c in cols) == sorted(ADDABLE_COLUMNS)
+    todo, need = {}, {}
+    for r in rows:
+        if r.get("errors") or r["source"] not in source_names:
+            continue
+        want = [fn for cols, fn in groups if recompute or any(r.get(c, "") == "" for c in cols)]
+        if want:
+            todo[(r["source"], r["dataset"])] = r
+            need[(r["source"], r["dataset"])] = want
+    print(f"{len(rows)} rows in {output}; filling empty cells of {', '.join(ADDABLE_COLUMNS)} in {len(todo)} rows")
     done, seconds = 0, []
     for source_name, dataset, net, meta in converted_networks(data_root, source_names):
         row = todo.pop((source_name, dataset.name), None)
         if row is None:
             continue
+        want = need[(source_name, dataset.name)]
         started = time.perf_counter()
         print(f"[{source_name}/{dataset.name}] {meta['nodes']} nodes, {meta['edges']} edges ...", end=" ")
         try:
@@ -311,7 +499,8 @@ def add_columns(output: Path, data_root: Path, source_names: list[str], recomput
             if (g.vcount(), g.ecount()) != (int(row["nodes"]), int(row["edges"])):
                 raise ValueError(f"network has {g.vcount()} nodes / {g.ecount()} edges, "
                                  f"the CSV row {row['nodes']} / {row['edges']}")
-            row.update(dangling_measures(g, bool(meta["directed"])))
+            for fn in want:
+                row.update(fn(g, bool(meta["directed"])))
             seconds.append(time.perf_counter() - started)
             done += 1
             print(f"{seconds[-1]:.2f} s")
