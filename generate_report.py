@@ -74,11 +74,25 @@ FEATURE_LABELS = {
     "max_kcore": "Largest k-core",
     "diameter_lower_bound": "Diameter (lower bound)",
     "avg_path_length_sampled": "Average path length (sampled)",
+    "weight_cv": "Link weight variation (CV)",
+    "w_strength_heterogeneity": "Strength heterogeneity ⟨s²⟩/⟨s⟩² (weighted)",
+    "w_strength_cv": "Strength variation σₛ/⟨s⟩ (weighted)",
+    "w_max_strength_ratio": "Largest strength ÷ mean (weighted)",
+    "w_strength_gini": "Strength Gini coefficient (weighted)",
+    "w_strength_skewness": "Strength skewness (weighted)",
+    "w_reciprocity": "Weighted reciprocity",
+    "w_strength_assortativity": "Strength assortativity (weighted)",
+    "w_transitivity": "Weighted transitivity (Opsahl)",
+    "w_avg_local_clustering": "Weighted local clustering (Barrat)",
+    "w_mixing_time": "Mixing time τ (weighted walk)",
 }
 # "?" explanations for the network properties on the map axes and size
 # switches: title, optional formula, notes. Checked against
 # run_benchmarks_cluster.py (nodes, edges, density) and compute_features.py.
-AS_BENCHMARKED = "Computed on the network as benchmarked: unweighted, repeated links merged, only nodes with at least one link."
+AS_BENCHMARKED = ("Computed on the structure of the network as benchmarked: link weights ignored (each linked pair counts once), "
+                  "only nodes with at least one link. Its weighted counterpart, if any, is a separate property marked (weighted).")
+WEIGHTED_NOTE = ("Links of weight 0 are left out, as Infomap does. Does not depend on the weights' unit (multiplying every weight "
+                 "by the same number changes nothing) and equals its unweighted counterpart when all weights are equal.")
 SIMPLE_VIEW = "Uses the simplified undirected view: link directions dropped, repeated links and self-loops removed."
 PROP_HELP = {
     "duplicates": {
@@ -325,6 +339,106 @@ PROP_HELP = {
             "Limited to 5 minutes per network: paris_transportation (11), openstreetmap (15), edit_wikibooks (23) and "
             "edit_wiktionary (32 start nodes) used fewer samples.",
             SIMPLE_VIEW,
+        ],
+    },
+    "weight_cv": {
+        "title": "Link weight variation",
+        "formula": "CV = σ_w / ⟨w⟩ over the links (repeated rows of a pair added up)",
+        "lines": [
+            "How uneven the link weights are: 0 for unweighted networks (all weights equal), around 1 for "
+            "exponential-like weights, much larger when a few links carry most of the weight.",
+        ],
+    },
+    "w_strength_heterogeneity": {
+        "title": "Strength heterogeneity (weighted)",
+        "formula": "⟨s²⟩ / ⟨s⟩²\nsᵢ: strength = sum of the weights of node i's links (in + out for directed)",
+        "lines": [
+            "Weighted counterpart of the degree heterogeneity ⟨k²⟩/⟨k⟩²: 1 when every node carries the same weight, "
+            "large when a few nodes carry most of it.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_strength_cv": {
+        "title": "Strength variation (weighted)",
+        "formula": "σₛ / ⟨s⟩",
+        "lines": [
+            "How much the strengths differ between nodes, relative to their mean. Weighted counterpart of the degree "
+            "standard deviation σₖ, divided by the mean so that the weights' unit drops out.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_max_strength_ratio": {
+        "title": "Largest strength ÷ mean (weighted)",
+        "formula": "max sᵢ / ⟨s⟩",
+        "lines": [
+            "How dominant the strongest node is. Weighted counterpart of the maximum degree, divided by the mean "
+            "so that the weights' unit drops out.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_strength_gini": {
+        "title": "Strength Gini coefficient (weighted)",
+        "formula": "G = Σᵢ Σⱼ |sᵢ − sⱼ| / (2 n² ⟨s⟩)",
+        "lines": [
+            "How unequally the weight is shared among the nodes: 0 = all nodes equally strong, close to 1 = a few nodes "
+            "carry almost all the weight.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_strength_skewness": {
+        "title": "Strength skewness (weighted)",
+        "formula": "γ = Σᵢ (sᵢ − ⟨s⟩)³ / (n σₛ³)",
+        "lines": [
+            "Large and positive: most nodes are weak and a few are very strong.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_reciprocity": {
+        "title": "Weighted reciprocity",
+        "formula": "r_w = Σᵢⱼ min(wᵢⱼ, wⱼᵢ) / Σᵢⱼ wᵢⱼ   (self-loops left out)",
+        "lines": [
+            "Share of the link weight that flows back: 1 when every link is matched by an equally heavy reverse link, "
+            "0 when no link has a reverse (Squartini et al. 2013). Directed networks only.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_strength_assortativity": {
+        "title": "Strength assortativity (weighted)",
+        "formula": "Pearson correlation of the strengths at the two ends of each link, each link counted with its weight",
+        "lines": [
+            "Positive: strong nodes are linked to strong nodes, mostly by heavy links. Negative: strong nodes link to weak "
+            "ones (Leung & Chau 2007). Directed: out-strength of the source vs in-strength of the target.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_transitivity": {
+        "title": "Weighted transitivity (Opsahl)",
+        "formula": "T_w = Σᵢ Cᵢʷ sᵢ(kᵢ−1) / Σᵢ sᵢ(kᵢ−1)\nCᵢʷ: Barrat's local clustering",
+        "lines": [
+            "Global clustering where each pair of a node's links counts with the mean weight of the two links "
+            "(Opsahl & Panzarasa 2009, arithmetic mean): closed weight / all weight, over the whole network at once.",
+            "Undirected view: the weights of u→v and v→u are added up (a mutual pair weighs more), self-loops dropped.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_avg_local_clustering": {
+        "title": "Weighted local clustering (Barrat)",
+        "formula": "Cᵢʷ = (1 / (sᵢ(kᵢ−1))) Σⱼₕ (wᵢⱼ + wᵢₕ)/2 · aᵢⱼ aᵢₕ aⱼₕ,   averaged over all nodes",
+        "lines": [
+            "Like the local clustering, but a closed triangle counts more when it sits on node i's heavy links "
+            "(Barrat et al. 2004). Nodes with fewer than 2 neighbours count as 0.",
+            "Undirected view: the weights of u→v and v→u are added up (a mutual pair weighs more), self-loops dropped.",
+            WEIGHTED_NOTE,
+        ],
+    },
+    "w_mixing_time": {
+        "title": "Mixing time τ (weighted walk)",
+        "formula": "τ = −1 / ln|λ₂|\nλ₂: second-largest eigenvalue of D⁻¹W, W = weighted adjacency",
+        "lines": [
+            "As the mixing time, but the walker follows a link with probability proportional to its weight: the walk "
+            "Infomap's flow model uses. Heavy links inside groups and light ones between them make it larger.",
+            "In the largest component, link directions ignored; for directed networks W = A_w + A_wᵀ.",
+            WEIGHTED_NOTE,
         ],
     },
 }
