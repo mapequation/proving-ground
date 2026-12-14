@@ -24,6 +24,14 @@ run (with optional --warmup runs, marked and excluded from the statistics),
 and --save-partitions keeps each run's full module path of every node
 (e.g. 2:3 = sub-module 3 of top module 2).
 
+Networks are read with netgamut by default (--reader netgamut): every row of
+the original file is a link with its declared weight, written to
+<data-root>/infomap_input_v2. --reader legacy repeats the first benchmarks
+(unweighted, repeated links merged, <data-root>/infomap_input). The weighted
+rows were checked to give 1.7.1, 2.0.0 and 2.15.1 the same codelength as one
+summed link. --network-file network_features.csv reruns exactly the
+networks of an earlier run.
+
 Typical use (one cluster job per source)::
 
     python run_benchmarks_cluster.py --source snap
@@ -83,6 +91,92 @@ SOURCES = {
     # ~k^2/2 edges). Re-enable once the projected size is checked first.
     # "ahorn": ahorn,
 }
+
+# How a network is read (--reader):
+#   netgamut  every row of the original file is a link, with the weight the
+#             source declares (1 where it declares none); repeated rows stay
+#             repeated (Infomap adds them up), layers are merged, nodes
+#             without links are left out. As the netgamut mirror and the
+#             Network Navigator read them.
+#   legacy    the first benchmarks: mapequation-networks' edges(), weights
+#             dropped, repeated links (and u-v / v-u when undirected) merged.
+# Each reader has its own folders, so their link-lists never mix.
+READERS = {
+    "netgamut": {"input": "infomap_input_v2", "cache": "cache_netgamut"},
+    "legacy": {"input": "infomap_input", "cache": "cache"},
+}
+DEFAULT_READER = "netgamut"
+# netgamut also serves KONECT, where several networks the first benchmarks
+# took from Netzschleuder now live (e.g. konect/moreno_bison).
+NETGAMUT_SOURCES = ["snap", "netzschleuder", "ogb", "pyg", "paths", "konect"]
+
+
+def _allow_tar_filter_on_old_python() -> None:
+    """Let netgamut unpack tar archives on Python < 3.11.4 (the cluster's 3.11.3).
+
+    netgamut calls TarFile.extractall(..., filter="data"), a keyword added in
+    Python 3.11.4. On older versions this wrapper accepts it and does the
+    "data" filter's main check itself: every member must be a plain file or
+    folder that lands inside the target folder (no absolute paths, no "..",
+    no links or device files). Newer Pythons are left alone.
+    """
+    import tarfile
+
+    if hasattr(tarfile, "data_filter"):
+        return
+    original = tarfile.TarFile.extractall
+
+    def extractall(self, path=".", members=None, *, numeric_owner=False, filter=None):
+        root = os.path.realpath(path)
+        chosen = list(members) if members is not None else self.getmembers()
+        for member in chosen:
+            target = os.path.realpath(os.path.join(root, member.name))
+            if not (member.isfile() or member.isdir()) or os.path.commonpath([root, target]) != root:
+                raise tarfile.TarError(f"refusing to unpack {member.name!r} (not a plain file inside {root})")
+        return original(self, path, chosen, numeric_owner=numeric_owner)
+
+    tarfile.TarFile.extractall = extractall
+
+
+# Sources whose networks are generated, not downloaded: they already sit in
+# <data-root>/infomap_input_v2/<source>/ as link-list + .json (generate_lfr.py).
+GENERATED_SOURCES = ["lfr"]
+
+
+class FolderSource:
+    """A "catalog" of the finished networks in a folder of link-lists with .json records."""
+
+    def __init__(self, folder: Path, domain: str = "Synthetic"):
+        self.folder = folder
+        self.domain = domain
+
+    def datasets(self) -> list:
+        from types import SimpleNamespace
+
+        found = []
+        for meta_path in sorted(self.folder.glob("*.json")):
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if meta.get("status") == "ok" and meta_path.with_suffix(".net").exists():
+                found.append(SimpleNamespace(name=meta_path.stem, nodes=meta["nodes"], edges=meta["edges"],
+                                             directed=meta["directed"], domains=[self.domain]))
+        return found
+
+    def load(self, name: str):
+        raise RuntimeError(f"{name} is generated, not downloaded: run its generator (e.g. generate_lfr.py) first")
+
+
+def source_modules(reader: str, data_root: Path | None = None) -> dict:
+    """The catalog/loader module of each source for *reader* (generated sources need *data_root*)."""
+    if reader == "legacy":
+        return SOURCES
+    import importlib
+
+    _allow_tar_filter_on_old_python()
+    modules = {name: importlib.import_module(f"netgamut.{name}") for name in NETGAMUT_SOURCES}
+    if data_root is not None:
+        for name in GENERATED_SOURCES:
+            modules[name] = FolderSource(data_root / READERS[reader]["input"] / name)
+    return modules
 
 MIN_NODES, MAX_NODES = 10, 1_000_000
 MAX_EDGES = 5_000_000
@@ -252,7 +346,9 @@ def select_candidates(source_name: str, module, limits: argparse.Namespace) -> l
             if not is_allowlisted(source_name, dataset.name):
                 log(f"{tag} skipped, no advertised size (won't download blind)")
                 continue
-        elif edges > nodes * max(nodes - 1, 1):
+        elif edges > nodes * max(nodes - 1, 1) and f"{source_name}/{dataset.name}" not in getattr(limits, "only_networks", ()):
+            # (Not for networks listed by name: a temporal network's catalog
+            # "edges" counts events, which can exceed the possible node pairs.)
             # A catalog's advertised nodes/edges are occasionally about
             # something other than a simple graph (e.g. SNAP's "wiki-meta"
             # entry, which reports nodes=2/edges=250 but is actually a 60+ MB
@@ -313,6 +409,91 @@ def stream_link_list(handle, path: Path, directed: bool, max_edges: int, max_nod
     return len(node_ids), len(seen)
 
 
+def netgamut_links(handle):
+    """(source, target, weight) for every row of the network, as netgamut reads it.
+
+    Path data (netgamut.paths) has no rows of links: its first-order network is
+    the transitions along the paths, weighted by how often (and with which
+    path weights) they occur -- netgamut's own to_pajek() / to_infomap().
+    Elsewhere the weight is the column the source declares; None (no weight
+    column) and missing values read as 1, as in Infomap and the Navigator.
+    """
+    if hasattr(handle, "to_state_network"):
+        state = handle.to_state_network(order=1)
+        links = state._physical_links()
+    else:
+        links = handle._links()
+    for u, v, w in links:
+        yield u, v, 1.0 if w is None or w != w else float(w)
+
+
+def weight_text(w: float) -> str:
+    """A weight as written: integers without a decimal point, others exactly (repr)."""
+    return str(int(w)) if w.is_integer() and abs(w) < 2**53 else repr(w)
+
+
+def stream_weighted_link_list(handle, path: Path, directed: bool, max_edges: int, max_nodes: int) -> dict | str:
+    """Write an Infomap link-list with every row of the original network.
+
+    Node labels are remapped to 0..n-1 (first seen first), as in
+    stream_link_list. Every row becomes one line "u v weight": repeated rows
+    stay (Infomap sums them, so ten messages A->B weigh 10) and nothing is
+    merged. *max_edges* limits the distinct links -- node pairs, u-v and v-u
+    counted once when undirected -- the same "edges" the first benchmarks
+    counted, so the size limits select comparably. Returns the counts for
+    the network's JSON record, or "edges" / "nodes" when a limit is passed.
+    """
+    node_ids: dict = {}
+    pairs: set[int] = set()
+    rows = loops = nonpositive = 0
+    total = 0.0
+    weighted = False
+    partial = path.with_name(path.name + ".part")
+    stopped = None
+    try:
+        with open(partial, "w", encoding="utf-8") as f:
+            for u, v, w in netgamut_links(handle):
+                a = node_ids.setdefault(u, len(node_ids))
+                b = node_ids.setdefault(v, len(node_ids))
+                if len(node_ids) > max_nodes:
+                    stopped = "nodes"
+                    break
+                lo, hi = (b, a) if not directed and b < a else (a, b)
+                pairs.add((lo << 32) | hi)
+                if len(pairs) > max_edges:
+                    stopped = "edges"
+                    break
+                rows += 1
+                loops += a == b
+                nonpositive += w <= 0
+                weighted = weighted or w != 1.0
+                total += w
+                f.write(f"{a} {b} {weight_text(w)}\n")
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
+    if stopped:
+        partial.unlink()
+        return stopped
+    partial.replace(path)
+    return {
+        "nodes": len(node_ids), "edges": len(pairs), "rows": rows, "weighted": weighted,
+        "total_weight": total, "self_loop_rows": loops, "nonpositive_weight_rows": nonpositive,
+    }
+
+
+def report_unlisted(source_name: str, module, only_networks: set[str]) -> None:
+    """Log the requested networks of *source_name* that its catalog does not have."""
+    try:
+        names = {d.name for d in module.datasets()}
+    except Exception:
+        return
+    for key in sorted(only_networks):
+        source, name = key.split("/", 1)
+        if source == source_name and name not in names:
+            log(f"[{key}] not in the {source_name} catalog of this reader")
+
+
 def density(nodes: int, edges: int, directed: bool) -> float:
     pairs = nodes * (nodes - 1)
     if pairs == 0:
@@ -360,13 +541,21 @@ def prepare_network(source_name: str, module, dataset, input_root: Path, limits)
         handle = module.load(dataset.name)
         directed = bool(handle.dataset.directed)
         node_cap = min(limits.max_nodes, catalog_cap)
-        result = stream_link_list(handle, network_path, directed, limits.max_edges, node_cap)
+        if limits.reader == "netgamut":
+            if hasattr(handle, "to_state_network"):
+                directed = True  # transitions along paths have a direction (netgamut refuses undirected)
+            result = stream_weighted_link_list(handle, network_path, directed, limits.max_edges, node_cap)
+        else:
+            result = stream_link_list(handle, network_path, directed, limits.max_edges, node_cap)
         if result == "nodes" and catalog_cap < limits.max_nodes:
             meta = {"status": "catalog_mismatch", "advertised_nodes": advertised, "node_cap": node_cap}
             reason = f"over {node_cap} nodes although its catalog entry says {advertised}; probably not a plain network"
         elif isinstance(result, str):
             meta = {"status": "too_big", "max_edges": limits.max_edges, "max_nodes": limits.max_nodes}
             reason = f"more than {limits.max_edges} edges" if result == "edges" else f"more than {limits.max_nodes} nodes"
+        elif isinstance(result, dict):
+            meta = {"status": "ok", "directed": directed, **result, "reader": "netgamut",
+                    "netgamut": getattr(sys.modules.get("netgamut"), "__version__", None)}
         else:
             nodes, edges = result
             meta = {"status": "ok", "directed": directed, "nodes": nodes, "edges": edges}
@@ -838,8 +1027,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--source",
         action="append",
-        choices=sorted(SOURCES),
-        help="only run this source (repeatable; default: all)",
+        choices=sorted(set(SOURCES) | set(NETGAMUT_SOURCES) | set(GENERATED_SOURCES)),
+        help="only run this source (repeatable; default: all of the reader's sources)",
+    )
+    parser.add_argument(
+        "--reader",
+        choices=sorted(READERS),
+        default=DEFAULT_READER,
+        help=f"how networks are read (default: {DEFAULT_READER}; see READERS in the script)",
+    )
+    parser.add_argument(
+        "--network-file",
+        type=Path,
+        help="only the networks listed in this CSV (columns source, dataset), e.g. network_features.csv",
     )
     parser.add_argument("--min-nodes", type=int, default=MIN_NODES)
     parser.add_argument("--max-nodes", type=int, default=MAX_NODES)
@@ -904,31 +1104,52 @@ def main() -> None:
     # buffer stdout and lose the tail of the log if the job is killed.
     sys.stdout.reconfigure(line_buffering=True)
     args = parse_args()
-    source_names = args.source or list(SOURCES)
+    data_root = resolve_data_root(args)
+    data_root.mkdir(parents=True, exist_ok=True)
+    modules = source_modules(args.reader, data_root)
     only_networks = set(args.network or [])
+    if args.network_file:
+        with open(args.network_file, newline="", encoding="utf-8") as f:
+            only_networks |= {f"{r['source']}/{r['dataset']}" for r in csv.DictReader(f)}
+    args.only_networks = only_networks
+    # Default: the five sources of the first benchmarks (konect only when asked
+    # for, by --source or by name), or the sources the listed networks are from.
     if only_networks:
-        unknown = sorted(n for n in only_networks if n.split("/", 1)[0] not in SOURCES)
-        if unknown:
-            sys.exit(f"unknown source in --network: {', '.join(unknown)}")
-        source_names = [s for s in source_names if any(n.split("/", 1)[0] == s for n in only_networks)]
+        listed = sorted({n.split("/", 1)[0] for n in only_networks})
+        source_names = [s for s in listed if not args.source or s in args.source]
+    else:
+        source_names = args.source or list(SOURCES)
+    unknown = sorted(s for s in source_names if s not in modules)
+    if unknown:
+        sys.exit(f"the {args.reader} reader has no source {', '.join(unknown)}")
     extra_args = shlex.split(args.infomap_args)
     if args.save_partitions and not args.runs_output:
         sys.exit("--save-partitions needs --runs-output (the partitions are matched to its rows)")
 
-    data_root = resolve_data_root(args)
-    data_root.mkdir(parents=True, exist_ok=True)
-    if "NETWORKS_CACHE_DIR" not in os.environ:
-        networks.set_cache_dir(data_root / "cache")
-    input_root = data_root / "infomap_input"
-    print(f"Download cache: {networks.cache_dir()}")
+    folders = READERS[args.reader]
+    if args.reader == "netgamut":
+        import netgamut
+
+        if netgamut.CACHE_ENV_VAR not in os.environ:
+            netgamut.set_cache_dir(data_root / folders["cache"])
+        cache = netgamut.cache_dir()
+        print(f"Reader:         netgamut {netgamut.__version__}")
+    else:
+        if "NETWORKS_CACHE_DIR" not in os.environ:
+            networks.set_cache_dir(data_root / folders["cache"])
+        cache = networks.cache_dir()
+        print("Reader:         legacy (mapequation-networks, unweighted)")
+    input_root = data_root / folders["input"]
+    print(f"Download cache: {cache}")
     print(f"Link-lists:     {input_root}")
 
     if args.dry_run:
         total = 0
         for source_name in source_names:
-            candidates = select_candidates(source_name, SOURCES[source_name], args)
+            candidates = select_candidates(source_name, modules[source_name], args)
             if only_networks:
                 candidates = [d for d in candidates if f"{source_name}/{d.name}" in only_networks]
+                report_unlisted(source_name, modules[source_name], only_networks)
             print(f"\n=== {source_name}: {len(candidates)} networks ===")
             for dataset in candidates:
                 nodes = getattr(dataset, "nodes", None)
@@ -984,10 +1205,11 @@ def main() -> None:
             out.flush()
 
         for source_name in source_names:
-            module = SOURCES[source_name]
+            module = modules[source_name]
             candidates = select_candidates(source_name, module, args)
             if only_networks:
                 candidates = [d for d in candidates if f"{source_name}/{d.name}" in only_networks]
+                report_unlisted(source_name, modules[source_name], only_networks)
             print(f"\n=== {source_name}: {len(candidates)} candidate networks ===")
             used = 0  # networks benchmarked from this source, earlier runs included
             for dataset in candidates:

@@ -19,6 +19,11 @@
 # Project account
 #SBATCH -A hpc2n2026-113
 
+# Node type: always Intel Skylake (Xeon Gold 6132), like every benchmark so far, so
+# runtimes and RAM stay comparable. No -p: HPC2N only accepts the default 'batch'
+# partition and picks the real one (cpu_sky) from the -C feature.
+#SBATCH -C skylake
+
 # Job name
 #SBATCH -J InfomapBenchmark
 
