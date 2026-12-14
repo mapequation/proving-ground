@@ -1,7 +1,8 @@
 """Compute structural properties of every converted benchmark network.
 
 Reads the Infomap link-lists that run_benchmarks_cluster.py wrote under
-<data-root>/infomap_input (only networks whose conversion finished, i.e.
+<data-root>/infomap_input_v2 (--reader netgamut, the default: weighted rows of
+the original files) or <data-root>/infomap_input (--reader legacy) (only networks whose conversion finished, i.e.
 whose .json says "status": "ok") and writes one row per network to a CSV,
 keyed by (source, dataset) exactly like the benchmark results, so the two can
 be joined -- e.g. by generate_report.py for the 2D comparison plot.
@@ -44,10 +45,12 @@ try:
 except ImportError:
     sys.exit("compute_features.py needs python-igraph: pip install igraph")
 
-from run_benchmarks_cluster import DEFAULT_DATA_ROOT, SOURCES, log, sanitize
+from run_benchmarks_cluster import (DEFAULT_DATA_ROOT, DEFAULT_READER, GENERATED_SOURCES, NETGAMUT_SOURCES, READERS,
+                                    SOURCES, log, sanitize, source_modules)
 
 REPO_ROOT = Path(__file__).resolve().parent
-DEFAULT_OUTPUT_CSV = REPO_ROOT / "network_features.csv"
+# One CSV per reader (see READERS in run_benchmarks_cluster.py).
+DEFAULT_OUTPUT_CSV = {"netgamut": REPO_ROOT / "network_features_v2.csv", "legacy": REPO_ROOT / "network_features.csv"}
 
 # BFS start nodes for the sampled average shortest path length.
 PATH_SAMPLES = 100
@@ -64,7 +67,10 @@ FEATURE_COLUMNS = [
     "domain_all",               # all of them, "; "-separated (vocabularies differ per source)
     "directed",
     "nodes",
-    "edges",
+    "edges",                    # distinct links: node pairs (u-v and v-u once when undirected), repeated rows added up
+    "rows",                     # rows (links) in the original file; > edges when links repeat
+    "weighted",                 # whether the links' weights (after adding up repeated rows) differ from each other
+    "weight_cv",                # coefficient of variation of those link weights (0 when unweighted)
     "density",
     "avg_degree",               # mean total degree (in + out for directed)
     "max_degree",
@@ -90,6 +96,18 @@ FEATURE_COLUMNS = [
     "degree_entropy",           # Shannon entropy of the degree distribution P(k), in bits
     "degree_gini",              # Gini coefficient of the degrees (0 = all equal, -> 1 = one node has all links)
     "degree_skewness",          # skewness of the degrees (> 0: a long tail of hubs)
+    # Weighted counterparts (see weighted_measures); equal to the unweighted
+    # ones when all weights are equal. Scale-free, as weights have arbitrary units.
+    "w_strength_heterogeneity", # <s^2> / <s>^2 of the strengths s (sum of link weights, in + out)
+    "w_strength_cv",            # standard deviation / mean of the strengths
+    "w_max_strength_ratio",     # largest strength / mean strength
+    "w_strength_gini",          # Gini coefficient of the strengths
+    "w_strength_skewness",      # skewness of the strengths
+    "w_reciprocity",            # directed only: share of weight that is reciprocated, sum min(w_ij, w_ji) / sum w_ij
+    "w_strength_assortativity", # weighted Pearson correlation of the strengths at the two ends of a link
+    "w_transitivity",           # global weighted clustering (Opsahl & Panzarasa, arithmetic mean; Barrat summed over all nodes)
+    "w_avg_local_clustering",   # mean Barrat weighted local clustering (undirected view), 0 for degree < 2
+    "w_mixing_time",            # mixing_time of the weighted random walk (the walk Infomap uses)
     "path_samples",
     "compute_seconds",
     "errors",
@@ -105,14 +123,15 @@ def domain_labels(dataset) -> list[str]:
     return []
 
 
-def converted_networks(data_root: Path, source_names: list[str]):
+def converted_networks(data_root: Path, source_names: list[str], reader: str = DEFAULT_READER):
     """(source, catalog entry, .net path, .json record) for every finished conversion."""
+    modules = source_modules(reader, data_root)
     for source_name in source_names:
-        folder = data_root / "infomap_input" / source_name
-        if not folder.is_dir():
+        folder = data_root / READERS[reader]["input"] / source_name
+        if not folder.is_dir() or source_name not in modules:
             continue
         try:
-            catalog = list(SOURCES[source_name].datasets())
+            catalog = list(modules[source_name].datasets())
         except Exception as exc:
             log(f"[{source_name}] could not list catalog: {exc}")
             continue
@@ -127,11 +146,42 @@ def converted_networks(data_root: Path, source_names: list[str]):
 
 
 def load_graph(net: Path, nodes: int, directed: bool) -> ig.Graph:
-    """The link-list ("u v weight" with ids 0..n-1) as an igraph graph."""
+    """The link-list ("u v weight" with ids 0..n-1) as an igraph graph.
+
+    Repeated rows are added up into one link per node pair (u-v and v-u once
+    when undirected) with edge attribute "weight", so every structural
+    property sees the distinct links -- the same graph the first, unweighted
+    benchmarks used -- and the flow-based ones (dangling flow) the weights
+    Infomap sums. The graph attribute "rows" counts the file's lines.
+    """
     if os.path.getsize(net) == 0:
-        return ig.Graph(n=nodes, directed=directed)
-    pairs = np.loadtxt(net, usecols=(0, 1), dtype=np.int64, ndmin=2)
-    return ig.Graph(n=nodes, edges=pairs.tolist(), directed=directed)
+        g = ig.Graph(n=nodes, directed=directed)
+        g["rows"] = 0
+        return g
+    data = np.loadtxt(net, dtype=np.float64, ndmin=2)
+    pairs = data[:, :2].astype(np.int64)
+    weights = data[:, 2] if data.shape[1] > 2 else np.ones(len(data))
+    if not directed:
+        pairs = np.sort(pairs, axis=1)
+    links, where = np.unique(pairs, axis=0, return_inverse=True)
+    summed = np.bincount(where.ravel(), weights=weights, minlength=len(links))
+    g = ig.Graph(n=nodes, edges=links.tolist(), directed=directed)
+    g.es["weight"] = summed.tolist()
+    g["rows"] = len(data)
+    return g
+
+
+def weight_measures(g: ig.Graph) -> dict:
+    """rows, weighted and weight_cv (see FEATURE_COLUMNS)."""
+    w = np.asarray(g.es["weight"] if "weight" in g.es.attributes() else [], dtype=float)
+    # Weighted when the weights differ from each other: a file that lists every
+    # undirected link twice (SNAP) doubles them all, which changes nothing.
+    weighted = bool(len(w)) and bool(np.ptp(w) > 0)
+    return {
+        "rows": g["rows"] if "rows" in g.attributes() else g.ecount(),
+        "weighted": weighted,
+        "weight_cv": float(w.std() / w.mean()) if weighted and w.mean() else 0.0,
+    }
 
 
 def finite(value):
@@ -146,14 +196,20 @@ def finite(value):
 # Teleportation probability of Infomap's random walker on directed networks.
 TELEPORTATION = 0.15
 # Columns that --add-columns can fill into an existing CSV.
-ADDABLE_COLUMNS = ["dangling_share", "dangling_flow", "degree_std", "leaf_share", "twin_share",
-                   "mixing_time", "hashimoto_radius", "degree_entropy", "degree_gini", "degree_skewness"]
+ADDABLE_COLUMNS = ["rows", "weighted", "weight_cv", "dangling_share", "dangling_flow", "degree_std", "leaf_share",
+                   "twin_share", "mixing_time", "hashimoto_radius", "degree_entropy", "degree_gini",
+                   "degree_skewness", "w_strength_heterogeneity", "w_strength_cv", "w_max_strength_ratio",
+                   "w_strength_gini", "w_strength_skewness", "w_reciprocity", "w_strength_assortativity",
+                   "w_transitivity", "w_avg_local_clustering", "w_mixing_time"]
+WEIGHTED_COLUMNS = ADDABLE_COLUMNS[-10:]
 # Up to this many nodes the eigenvalues are computed exactly (dense); above,
 # with ARPACK (scipy.sparse.linalg).
 DENSE_EIGEN_NODES = 1500
 # ARPACK restarts before a spectral measure is given up (left empty); about
 # 10 minutes for the largest networks.
 ARPACK_MAXITER = 1000
+# mixing_time: below this spectral gap 1 - lambda_2 the Laplacian fallback is used.
+MIXING_FALLBACK_GAP = 1e-6
 
 
 def simple_undirected(g: ig.Graph, directed: bool) -> ig.Graph:
@@ -163,15 +219,16 @@ def simple_undirected(g: ig.Graph, directed: bool) -> ig.Graph:
     return u
 
 
-def sparse_adjacency(g: ig.Graph):
+def sparse_adjacency(g: ig.Graph, weights=None):
     """Symmetric scipy CSR adjacency of an undirected igraph graph (a link
-    listed twice counts twice)."""
+    listed twice counts twice); entries 1, or the link *weights* if given."""
     from scipy import sparse
     n = g.vcount()
     e = np.asarray(g.get_edgelist(), dtype=np.int64).reshape(-1, 2)
     rows = np.concatenate([e[:, 0], e[:, 1]])
     cols = np.concatenate([e[:, 1], e[:, 0]])
-    return sparse.csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    vals = np.ones(len(rows)) if weights is None else np.tile(np.asarray(weights, dtype=float), 2)
+    return sparse.csr_matrix((vals, (rows, cols)), shape=(n, n))
 
 
 def mixing_time(g: ig.Graph, directed: bool) -> float | str:
@@ -186,7 +243,7 @@ def mixing_time(g: ig.Graph, directed: bool) -> float | str:
     whose top eigenvector sqrt(d) is known, so lambda_2 is the top eigenvalue
     after projecting that vector out.
 
-    Very slowly mixing networks (roads, chains: lambda_2 within 1e-4 of 1)
+    Very slowly mixing networks (roads, chains: lambda_2 within 1e-6 of 1)
     are where ARPACK fails to converge or lambda_2 rounds to 1. For those,
     mu_2 = 1 - lambda_2 is found directly as the second-smallest eigenvalue
     of the normalized Laplacian I - D^-1/2 W D^-1/2 (shift-invert), and
@@ -195,10 +252,15 @@ def mixing_time(g: ig.Graph, directed: bool) -> float | str:
     w = g.as_undirected(mode="each") if directed else g.copy()
     w.simplify(multiple=False, loops=True)
     w = w.connected_components().giant()
-    n = w.vcount()
-    if n < 3:
+    if w.vcount() < 3:
         return ""
-    W = sparse_adjacency(w)
+    return mixing_time_of(sparse_adjacency(w))
+
+
+def mixing_time_of(W) -> float | str:
+    """tau of the random walk on the symmetric, connected (weighted) adjacency W
+    (see mixing_time): the walk steps from i to j with probability W_ij / d_i."""
+    n = W.shape[0]
     d = np.asarray(W.sum(axis=1)).ravel()
     s = 1 / np.sqrt(d)
     S = W.multiply(s[:, None]).multiply(s[None, :]).tocsr()
@@ -214,7 +276,11 @@ def mixing_time(g: ig.Graph, directed: bool) -> float | str:
                                return_eigenvectors=False)[0])
         except ArpackNoConvergence:
             lam2 = None
-    if lam2 is None or lam2 > 1 - 1e-4:
+    # ARPACK's lam2 is accurate to ~1e-9, so tau from it is fine down to a gap
+    # of 1e-6. The shift-invert fallback is only for roads and chains: on a
+    # large non-planar network its LU factorisation runs for hours and fills
+    # 64 GB (com-Amazon, gap 9.3e-5: ARPACK 83 s, fallback killed).
+    if lam2 is None or lam2 > 1 - MIXING_FALLBACK_GAP:
         mu2 = laplacian_gap(S)
         return -1 / np.log1p(-mu2) if 0 < mu2 < 1 else ""
     lam2 = abs(lam2)
@@ -315,6 +381,106 @@ def structure_measures(g: ig.Graph, directed: bool, u: ig.Graph | None = None) -
     return out
 
 
+def weighted_measures(g: ig.Graph, directed: bool) -> dict:
+    """The w_ columns: weighted counterparts of degree, reciprocity,
+    assortativity, clustering and mixing time.
+
+    Links with weight 0 are left out, as Infomap leaves them out. All values
+    are scale-free (multiplying every weight by a constant changes nothing),
+    since weights come in arbitrary units, and equal the unweighted values
+    when all weights are equal (strength = degree). Signed networks (a
+    negative weight) get empty cells.
+
+    strength s: sum of the weights of a node's links (in + out for directed,
+    a self-loop twice, as avg_degree). w_strength_heterogeneity <s^2>/<s>^2,
+    w_strength_cv sigma_s/<s>, w_max_strength_ratio max s/<s>, w_strength_gini
+    and w_strength_skewness as for the degrees. (The entropy of the degree
+    distribution has no counterpart: with real-valued weights almost every
+    strength is distinct.)
+    w_reciprocity (directed): sum_ij min(w_ij, w_ji) / sum_ij w_ij, self-loops
+    left out (Squartini et al. 2013); the share of links with a reverse when
+    unweighted.
+    w_strength_assortativity: Pearson correlation of the strengths at the two
+    ends of a link, each link counted with its weight (Leung & Chau 2007);
+    for directed links out-strength of the source and in-strength of the
+    target, as igraph's degree assortativity.
+    w_avg_local_clustering: Barrat et al. (2004) local clustering on the
+    undirected view (weights of u->v and v->u added up, self-loops dropped),
+    averaged over all nodes with 0 for degree < 2, as avg_local_clustering.
+    w_transitivity: Opsahl & Panzarasa (2009) global clustering with the
+    arithmetic mean of a triplet's two weights as its value: closed triplet
+    value / all triplet value = sum_i C_i s_i (k_i - 1) / sum_i s_i (k_i - 1),
+    since s_i (k_i - 1) is the total value of i's triplets (Barrat's
+    denominator); equals transitivity when all weights are equal.
+    w_mixing_time: mixing_time with W = the weighted adjacency (A_w + A_w^T for
+    directed), the random walk Infomap's flow model follows.
+    """
+    empty = dict.fromkeys(WEIGHTED_COLUMNS, "")
+    n = g.vcount()
+    w_all = np.asarray(g.es["weight"] if "weight" in g.es.attributes() else np.ones(g.ecount()), dtype=float)
+    if n == 0 or g.ecount() == 0 or (w_all < 0).any():
+        return empty
+    h = g.copy()
+    h.es["weight"] = w_all.tolist()
+    h.delete_edges(np.flatnonzero(w_all == 0).tolist())
+    w = np.asarray(h.es["weight"], dtype=float)
+    out = dict(empty)
+
+    s = np.asarray(h.strength(mode="all", loops=True, weights="weight"), dtype=float)
+    mean_s = s.mean()
+    if mean_s > 0:
+        sd = s.std()
+        ss = np.sort(s)
+        out.update(
+            w_strength_heterogeneity=float((s**2).mean() / mean_s**2),
+            w_strength_cv=float(sd / mean_s),
+            w_max_strength_ratio=float(s.max() / mean_s),
+            w_strength_gini=float(2 * np.sum(np.arange(1, n + 1) * ss) / (n * ss.sum()) - (n + 1) / n),
+            w_strength_skewness=float(np.mean((s - mean_s) ** 3) / sd**3) if sd > 0 else 0.0,
+        )
+
+    e = np.asarray(h.get_edgelist(), dtype=np.int64).reshape(-1, 2)
+    if directed:
+        from scipy import sparse
+        loop = e[:, 0] == e[:, 1]
+        A = sparse.csr_matrix((w[~loop], (e[~loop, 0], e[~loop, 1])), shape=(n, n))
+        total = A.sum()
+        out["w_reciprocity"] = float(A.minimum(A.T).sum() / total) if total > 0 else ""
+        x = np.asarray(h.strength(mode="out", loops=True, weights="weight"), dtype=float)[e[:, 0]]
+        y = np.asarray(h.strength(mode="in", loops=True, weights="weight"), dtype=float)[e[:, 1]]
+        ww = w
+    else:
+        # Both ends of an undirected link play both roles.
+        x = np.concatenate([s[e[:, 0]], s[e[:, 1]]])
+        y = np.concatenate([s[e[:, 1]], s[e[:, 0]]])
+        ww = np.concatenate([w, w])
+    if ww.sum() > 0:
+        mx, my = np.average(x, weights=ww), np.average(y, weights=ww)
+        vx, vy = np.average((x - mx) ** 2, weights=ww), np.average((y - my) ** 2, weights=ww)
+        cov = np.average((x - mx) * (y - my), weights=ww)
+        out["w_strength_assortativity"] = finite(float(cov / np.sqrt(vx * vy)) if vx > 0 and vy > 0 else float("nan"))
+
+    u = h.as_undirected(mode="collapse", combine_edges="sum") if directed else h.copy()
+    u.simplify(multiple=True, loops=True, combine_edges="sum")
+    if u.ecount():
+        local = np.nan_to_num(np.asarray(u.transitivity_local_undirected(mode="zero", weights="weight"), dtype=float))
+        out["w_avg_local_clustering"] = float(local.mean())
+        triplets = (np.asarray(u.strength(weights="weight"), dtype=float)
+                    * np.maximum(np.asarray(u.degree(), dtype=float) - 1, 0))
+        out["w_transitivity"] = float((local * triplets).sum() / triplets.sum()) if triplets.sum() > 0 else ""
+        giant = u.connected_components().giant()
+        if giant.vcount() >= 3:
+            started = time.perf_counter()
+            try:
+                # u already holds w_ij + w_ji per pair, which is A_w + A_w^T.
+                out["w_mixing_time"] = finite(mixing_time_of(sparse_adjacency(giant, giant.es["weight"])))
+            except Exception as exc:
+                print(f"(w_mixing_time failed: {exc!r})", end=" ")
+            if time.perf_counter() - started > 10:
+                print(f"(w_mixing_time {time.perf_counter() - started:.0f} s)", end=" ")
+    return out
+
+
 def dangling_measures(g: ig.Graph, directed: bool) -> dict:
     """Dangling nodes: nodes without outgoing links (dead ends for a random walker).
 
@@ -332,7 +498,8 @@ def dangling_measures(g: ig.Graph, directed: bool) -> dict:
     dangling = np.asarray(g.outdegree()) == 0
     if not dangling.any():
         return {"dangling_share": 0.0, "dangling_flow": 0.0}
-    flow = np.asarray(g.pagerank(directed=True, damping=1 - TELEPORTATION))
+    weights = "weight" if "weight" in g.es.attributes() else None
+    flow = np.asarray(g.pagerank(directed=True, damping=1 - TELEPORTATION, weights=weights))
     return {
         "dangling_share": float(dangling.mean()),
         "dangling_flow": float(flow[dangling].sum() / flow.sum()),
@@ -403,6 +570,7 @@ def compute(source_name: str, dataset, net: Path, meta: dict, path_seconds: floa
         max_degree=int(deg.max()) if n else 0,
         degree_heterogeneity=float((deg**2).mean() / mean_k**2) if mean_k else "",
         self_loops=int(sum(g.is_loop())),
+        **weight_measures(g),
         reciprocity=g.reciprocity(ignore_loops=True) if directed else "",
     )
 
@@ -419,6 +587,7 @@ def compute(source_name: str, dataset, net: Path, meta: dict, path_seconds: floa
     u = simple_undirected(g, directed)
     row.update(structure_measures(g, directed, u))
     row.update(degree_shape(g))
+    row.update(weighted_measures(g, directed))
     row.update(
         transitivity=finite(u.transitivity_undirected()),
         avg_local_clustering=finite(u.transitivity_avglocal_undirected(mode="zero")),
@@ -449,7 +618,8 @@ def done_rows(output: Path) -> set[tuple[str, str]]:
         return {(r["source"], r["dataset"]) for r in reader if not r["errors"]}
 
 
-def add_columns(output: Path, data_root: Path, source_names: list[str], recompute: bool) -> None:
+def add_columns(output: Path, data_root: Path, source_names: list[str], recompute: bool,
+                reader: str = DEFAULT_READER) -> None:
     """Fill ADDABLE_COLUMNS into an existing features CSV, keeping all other values.
 
     Only rows where a new column is empty are computed (all rows with
@@ -460,9 +630,9 @@ def add_columns(output: Path, data_root: Path, source_names: list[str], recomput
     if not output.exists():
         sys.exit(f"{output} does not exist")
     with open(output, newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        old_columns = reader.fieldnames or []
-        rows = list(reader)
+        table = csv.DictReader(f)  # not "reader": that is the parameter naming the input folder
+        old_columns = table.fieldnames or []
+        rows = list(table)
     unknown = [c for c in old_columns if c not in FEATURE_COLUMNS]
     if unknown:
         sys.exit(f"{output} has columns this script does not know: {unknown}")
@@ -472,9 +642,11 @@ def add_columns(output: Path, data_root: Path, source_names: list[str], recomput
 
     # Only the groups of columns a row lacks are computed (all with *recompute*).
     groups = [
+        (["rows", "weighted", "weight_cv"], lambda g, d: weight_measures(g)),
         (["dangling_share", "dangling_flow"], lambda g, d: dangling_measures(g, d)),
         (["degree_std", "leaf_share", "twin_share", "mixing_time", "hashimoto_radius"], lambda g, d: structure_measures(g, d)),
         (["degree_entropy", "degree_gini", "degree_skewness"], lambda g, d: degree_shape(g)),
+        (WEIGHTED_COLUMNS, lambda g, d: weighted_measures(g, d)),
     ]
     assert sorted(c for cols, _ in groups for c in cols) == sorted(ADDABLE_COLUMNS)
     todo, need = {}, {}
@@ -487,7 +659,7 @@ def add_columns(output: Path, data_root: Path, source_names: list[str], recomput
             need[(r["source"], r["dataset"])] = want
     print(f"{len(rows)} rows in {output}; filling empty cells of {', '.join(ADDABLE_COLUMNS)} in {len(todo)} rows")
     done, seconds = 0, []
-    for source_name, dataset, net, meta in converted_networks(data_root, source_names):
+    for source_name, dataset, net, meta in converted_networks(data_root, source_names, reader):
         row = todo.pop((source_name, dataset.name), None)
         if row is None:
             continue
@@ -535,10 +707,15 @@ def resolve_data_root(arg: Path | None) -> Path:
 def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--source", action="append", choices=sorted(SOURCES), help="only this source (repeatable)")
+    parser.add_argument("--source", action="append", choices=sorted(set(SOURCES) | set(NETGAMUT_SOURCES) | set(GENERATED_SOURCES)),
+                        help="only this source (repeatable)")
+    parser.add_argument("--reader", choices=sorted(READERS), default=DEFAULT_READER,
+                        help=f"which link-lists to read: netgamut -> infomap_input_v2, legacy -> infomap_input "
+                             f"(default: {DEFAULT_READER}, as run_benchmarks_cluster.py)")
     parser.add_argument("--data-root", type=Path, default=None,
                         help=f"folder holding infomap_input/ (default: $BENCHMARK_DATA_ROOT, {DEFAULT_DATA_ROOT} if it exists, else ./Networks)")
-    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_CSV)
+    parser.add_argument("--output", type=Path, default=None,
+                        help="default: network_features_v2.csv (netgamut reader), network_features.csv (legacy)")
     parser.add_argument("--path-seconds", type=float, default=PATH_SECONDS,
                         help="time budget per network for the sampled path measures")
     parser.add_argument("--limit", type=int, default=None, help="at most this many new networks (for testing)")
@@ -551,10 +728,12 @@ def main() -> None:
     args = parser.parse_args()
 
     data_root = resolve_data_root(args.data_root)
-    source_names = args.source or list(SOURCES)
-    print(f"Networks from: {data_root / 'infomap_input'}")
+    if args.output is None:
+        args.output = DEFAULT_OUTPUT_CSV[args.reader]
+    source_names = args.source or (NETGAMUT_SOURCES + GENERATED_SOURCES if args.reader == "netgamut" else list(SOURCES))
+    print(f"Networks from: {data_root / READERS[args.reader]['input']}")
     if args.add_columns:
-        add_columns(args.output, data_root, source_names, args.recompute)
+        add_columns(args.output, data_root, source_names, args.recompute, args.reader)
         return
     if args.no_resume and args.output.exists():
         args.output.unlink()
@@ -578,7 +757,7 @@ def main() -> None:
         writer = csv.DictWriter(out, fieldnames=FEATURE_COLUMNS)
         if new_file:
             writer.writeheader()
-        for source_name, dataset, net, meta in converted_networks(data_root, source_names):
+        for source_name, dataset, net, meta in converted_networks(data_root, source_names, args.reader):
             if (source_name, dataset.name) in done:
                 continue
             if args.limit is not None and count >= args.limit:
