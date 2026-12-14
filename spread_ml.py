@@ -79,6 +79,45 @@ EXTRA_FEATURES = [
 ]
 OUT = Path("variability/runs30/analysis/ml")
 
+# Weighted counterparts (compute_features.py w_ columns) of structural
+# properties: --feature-set weighted swaps each structural one for its
+# counterpart, "both" adds them. Equal to the structural value when all
+# weights are equal.
+WEIGHTED_SWAP = {
+    "feat:max_degree": ["feat:w_max_strength_ratio", "log", None],
+    "feat:degree_heterogeneity": ["feat:w_strength_heterogeneity", "log", None],
+    "feat:degree_std": ["feat:w_strength_cv", "log1p", None],
+    "feat:degree_gini": ["feat:w_strength_gini", "none", None],
+    "feat:degree_skewness": ["feat:w_strength_skewness", "asinh", None],
+    "feat:reciprocity": ["feat:w_reciprocity", "none", 1],
+    "feat:degree_assortativity": ["feat:w_strength_assortativity", "none", None],
+    "feat:transitivity": ["feat:w_transitivity", "none", None],
+    "feat:avg_local_clustering": ["feat:w_avg_local_clustering", "none", None],
+    "feat:mixing_time": ["feat:w_mixing_time", "log", None],
+}
+# How uneven the link weights are (0 for unweighted networks).
+WEIGHT_SPREAD = [["feat:weight_cv", "log1p", None]]
+
+
+def feature_spec(feature_set: str) -> list:
+    """[key, transform, fill] of the chosen feature set, each property once.
+
+    structure: the report's PCA properties (link weights ignored).
+    weighted:  the same, with each property that has a weighted counterpart
+               replaced by it, plus weight_cv.
+    both:      structure plus all weighted counterparts and weight_cv.
+    """
+    seen, base = set(), []
+    for item in PCA_FEATURES + EXTRA_FEATURES:  # EXTRA repeats properties the PCA list gained later
+        if item[0] not in seen:
+            seen.add(item[0])
+            base.append(item)
+    if feature_set == "structure":
+        return base
+    if feature_set == "weighted":
+        return [WEIGHTED_SWAP.get(k, [k, tr, fill]) for k, tr, fill in base] + WEIGHT_SPREAD
+    return base + list(WEIGHTED_SWAP.values()) + WEIGHT_SPREAD
+
 
 # ----------------------------------------------------------------- data
 
@@ -113,7 +152,8 @@ def load_targets(paths: list[str]) -> dict[str, dict]:
     return out
 
 
-def load_features(path: Path, labels: list[str]) -> tuple[list[str], np.ndarray, np.ndarray, list[str]]:
+def load_features(path: Path, labels: list[str], feature_set: str = "structure"
+                  ) -> tuple[list[str], np.ndarray, np.ndarray, list[str]]:
     """Feature matrix (transformed for the models, raw for the trees). The
     fill rules of the PCA list apply: undirected networks get reciprocity 1
     and largest strong component = largest component. Missing values stay
@@ -123,7 +163,7 @@ def load_features(path: Path, labels: list[str]) -> tuple[list[str], np.ndarray,
         for r in csv.DictReader(f):
             rows[f"{r['source']}/{r['dataset']}"] = r
     spec = []
-    for key, tr, fill in PCA_FEATURES + EXTRA_FEATURES:
+    for key, tr, fill in feature_spec(feature_set):
         col = key.split(":", 1)[1]
         # undirected networks get the fill value of a directed-only property
         have = sum(1 for l in labels if l in rows and (rows[l].get(col, "") != ""
@@ -278,6 +318,9 @@ def main() -> None:
     parser.add_argument("--keep-duplicates", action="store_true")
     parser.add_argument("--group-threshold", type=float, default=0.8,
                         help="features with |Spearman| at least this are shuffled together for the group importance")
+    parser.add_argument("--feature-set", choices=["structure", "weighted", "both"], default="structure",
+                        help="structure: properties ignoring link weights; weighted: their weighted counterparts "
+                             "where they exist, plus weight_cv; both: all of them")
     parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
@@ -292,7 +335,7 @@ def main() -> None:
     labels = sorted(l for l in targets if l not in hidden and l in feats_known)
     print(f"Networks: {len(labels)} (all 30 runs, features present"
           + ("" if args.keep_duplicates else ", duplicate copies left out") + ")")
-    names, X, raw, transforms = load_features(args.features, labels)
+    names, X, raw, transforms = load_features(args.features, labels, args.feature_set)
     print(f"Features ({len(names)}): {', '.join(names)}")
     savings = np.array([targets[l]["savings"] if targets[l]["savings"] is not None else np.nan for l in labels])
     X_sav = np.column_stack([X, savings])
