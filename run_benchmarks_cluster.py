@@ -644,6 +644,21 @@ def parse_tree_header(tree_path: Path) -> dict:
     return values
 
 
+def read_json_codelength(json_path: Path) -> float | None:
+    """Codelength from Infomap's JSON output (--infomap-args="-o tree,json"),
+    or None without one. 2.15.1 writes it at full double precision, while its
+    .tree header keeps only 6 significant digits (1.7.1 and 2.0.0 write 6 in
+    both). "codelength" is on the first line, so only the start of a possibly
+    large file is read."""
+    try:
+        with open(json_path, encoding="utf-8", errors="ignore") as f:
+            start = f.read(65536)
+    except FileNotFoundError:
+        return None
+    match = re.search(r'"codelength"\s*:\s*([\d.eE+-]+)', start)
+    return float(match.group(1)) if match else None
+
+
 def best_trial_columns(successful: list[TrialOutcome]) -> dict:
     """Structure of the best trial plus Infomap's own time, as CSV columns.
 
@@ -795,13 +810,18 @@ def run_trial(
         return TrialOutcome(runtime_s=runtime_s, error=f"exit {returncode}: {stderr.strip()[:300]}", **stamp)
 
     tree_path = out_dir / f"{dataset.network_path.stem}.tree"
+    json_path = tree_path.with_suffix(".json")
     try:
         header = parse_tree_header(tree_path)
+        precise = read_json_codelength(json_path)
+        if precise is not None:
+            header["codelength"] = precise
         partition = read_partition(tree_path, dataset.nodes) if want_partition else None
     except (FileNotFoundError, RuntimeError, ValueError) as exc:
         return TrialOutcome(runtime_s=runtime_s, error=str(exc), **stamp)
     finally:
         tree_path.unlink(missing_ok=True)
+        json_path.unlink(missing_ok=True)
 
     return TrialOutcome(runtime_s=runtime_s, peak_rss_mb=peak_rss_mb, partition=partition, **header, **stamp)
 
